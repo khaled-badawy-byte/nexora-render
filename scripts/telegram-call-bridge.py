@@ -430,6 +430,40 @@ async def main():
             calls = PyTgCalls(c)
             await calls.start()
             calls_by_client[id(c)] = calls
+            # Which call servers Telegram returns (UDP vs TCP reflector,
+            # TURN/STUN) decides whether media can connect on a host with
+            # outbound UDP blocked: ICE keeps trying UDP candidates and the
+            # answered call sticks on "connecting" with no audio. When UDP
+            # egress is blocked and Telegram offered TCP reflectors, pass
+            # ONLY the TCP reflectors so media must flow over TCP.
+            try:
+                from pytgcalls.mtproto.bridged_client import BridgedClient
+                if not hasattr(BridgedClient, "_nexora_parse"):
+                    _orig_parse = BridgedClient.parse_servers
+                    _udp_ok = [None]
+                    def _parse_filtered(servers, _orig=_orig_parse):
+                        kinds = {}
+                        for s in servers or []:
+                            k = type(s).__name__ + (
+                                ":tcp" if getattr(s, "tcp", False) else
+                                ":turn" if getattr(s, "turn", False) else
+                                ":stun" if getattr(s, "stun", False) else ":udp")
+                            kinds[k] = kinds.get(k, 0) + 1
+                        print("call servers:", kinds, flush=True)
+                        tcp = [s for s in servers or []
+                               if getattr(s, "tcp", False)]
+                        if tcp:
+                            if _udp_ok[0] is None:
+                                _udp_ok[0] = udp_selftest()
+                            if not _udp_ok[0]:
+                                print("UDP blocked: using TCP reflectors only (",
+                                      len(tcp), ")", flush=True)
+                                return _orig(tcp)
+                        return _orig(servers)
+                    BridgedClient._nexora_parse = _parse_filtered
+                    BridgedClient.parse_servers = staticmethod(_parse_filtered)
+            except Exception as e:
+                print("server filter hook failed:", type(e).__name__, flush=True)
         reason = (str(job.get("title", "")).strip() + ". "
                   + str(job.get("text", "")).strip()).strip(" .")
         greeting = ("أهلًا يا خالد، أنا نيكسورا. " + reason
