@@ -1,0 +1,40 @@
+name: call-bridge
+# One-shot NEXORA voice-call bridge. Call media is UDP (WebRTC) and the
+# always-on bridge host blocks outbound UDP, so real calls run here where
+# UDP egress is open. The bridge polls the Worker call queue with the
+# setup code from the repo secret; no session or user content is in this
+# repo or in workflow inputs.
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: call-bridge
+  cancel-in-progress: false
+jobs:
+  call:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install bridge deps
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+          pip install -q telethon py-tgcalls edge-tts
+      - name: UDP egress check
+        run: |
+          python3 - <<'EOF'
+          import socket
+          s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); s.settimeout(5)
+          s.sendto(bytes.fromhex("0001000800000000000000000000000000000000"),("stun.l.google.com",19302))
+          print("UDP egress OK", len(s.recvfrom(2048)[0]), "bytes")
+          EOF
+      - name: Run one-shot call bridge
+        env:
+          NEXORA_SETUP_CODE: ${{ secrets.NEXORA_SETUP_CODE }}
+          NEXORA_CALL_ONESHOT: '1'
+          NEXORA_ONESHOT_WAIT_SEC: '300'
+        run: python3 scripts/telegram-call-bridge.py
