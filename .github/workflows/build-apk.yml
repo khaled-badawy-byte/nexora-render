@@ -1,0 +1,62 @@
+name: build-apk
+# Builds a real signed Android APK for NEXORA on the free runner and POSTs
+# it back to the Worker, which sends the .apk file to the user's chat.
+# App HTML is fetched from the Worker with a one-job token; it never
+# appears in workflow inputs or logs.
+on:
+  workflow_dispatch:
+    inputs:
+      job_id:
+        description: "NEXORA APK job id"
+        required: true
+        type: string
+      job_token:
+        description: "One-job fetch token"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch APK job from NEXORA Worker
+        env:
+          JOB_ID: ${{ inputs.job_id }}
+          JOB_TOKEN: ${{ inputs.job_token }}
+        run: |
+          curl -sS -f "https://nexora.khaledhany2510.workers.dev/api/apk/build-job?id=$JOB_ID&token=$JOB_TOKEN" -o /tmp/job.json
+          python3 - <<'PY'
+          import json, os
+          job = json.load(open('/tmp/job.json'))
+          json.dump({'html': job['html'], 'title': job['title']},
+                    open('/tmp/apk-job.json', 'w'), ensure_ascii=False)
+          with open(os.environ['GITHUB_ENV'], 'a') as f:
+              f.write(f"CHAT_ID={job['chatId']}\n")
+              f.write(f"TITLE={job['title']}\n")
+          print('job fetched, html bytes:', len(job['html']))
+          PY
+      - name: Build signed APK
+        run: python3 scripts/build-apk.py /tmp/apk-job.json /tmp/nexora-app.apk /tmp/apk-build
+      - name: Send APK back to NEXORA Worker
+        env:
+          RENDER_CALLBACK_SECRET: ${{ secrets.RENDER_CALLBACK_SECRET }}
+          JOB_ID: ${{ inputs.job_id }}
+        run: |
+          curl -sS -f -X POST "https://nexora.khaledhany2510.workers.dev/api/apk/build-callback" \
+            -H "x-render-secret: $RENDER_CALLBACK_SECRET" \
+            -F "file=@/tmp/nexora-app.apk;type=application/vnd.android.package-archive" \
+            -F "chat_id=$CHAT_ID" -F "job_id=$JOB_ID" -F "title=$TITLE" -F "status=done"
+      - name: Report failure to NEXORA Worker
+        if: failure()
+        env:
+          RENDER_CALLBACK_SECRET: ${{ secrets.RENDER_CALLBACK_SECRET }}
+          JOB_ID: ${{ inputs.job_id }}
+        run: |
+          curl -sS -X POST "https://nexora.khaledhany2510.workers.dev/api/apk/build-callback" \
+            -H "x-render-secret: $RENDER_CALLBACK_SECRET" \
+            -F "chat_id=$CHAT_ID" -F "job_id=$JOB_ID" -F "title=$TITLE" -F "status=failed" || true
