@@ -13,19 +13,29 @@ import json, os, shutil, struct, subprocess, sys, zlib
 job = json.load(open(sys.argv[1], encoding='utf-8'))
 out_apk, work = sys.argv[2], sys.argv[3]
 html, title = job['html'], job.get('title') or 'تطبيق NEXORA'
+# Independent identity per app: own package, version, icon color and
+# signing key, so different apps install side by side with no conflict.
+ident = job.get('identity') or {}
+pkg = ident.get('package') or 'com.nexora.app'
+vcode = int(ident.get('versionCode') or 1)
+vname = str(ident.get('versionName') or '1.0')
+label = str(ident.get('label') or title)[:40]
+color = str(ident.get('color') or '#0f766e').lstrip('#')
+rgb = tuple(int(color[i:i+2], 16) for i in (0, 2, 4)) if len(color) == 6 else (15, 118, 110)
+pkg_path = pkg.replace('.', '/')
 shutil.rmtree(work, ignore_errors=True)
 os.makedirs(work + '/assets'); os.makedirs(work + '/res/values')
-os.makedirs(work + '/res/drawable'); os.makedirs(work + '/src/com/nexora/app')
+os.makedirs(work + '/res/drawable'); os.makedirs(work + '/src/' + pkg_path)
 os.makedirs(work + '/classes')
 open(work + '/assets/index.html', 'w', encoding='utf-8').write(html)
 
 def esc(s): return s.replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;').replace('"', '&quot;')
 open(work + '/AndroidManifest.xml', 'w', encoding='utf-8').write(f'''<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="com.nexora.app" android:versionCode="1" android:versionName="1.0">
+    package="{pkg}" android:versionCode="{vcode}" android:versionName="{vname}">
     <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="34"/>
     <uses-permission android:name="android.permission.INTERNET"/>
-    <application android:label="{esc(title[:40])}" android:icon="@drawable/ic_launcher"
+    <application android:label="{esc(label)}" android:icon="@drawable/ic_launcher"
         android:theme="@android:style/Theme.Material.Light.NoActionBar"
         android:allowBackup="true" android:usesCleartextTraffic="true">
         <activity android:name=".MainActivity" android:exported="true"
@@ -37,8 +47,8 @@ open(work + '/AndroidManifest.xml', 'w', encoding='utf-8').write(f'''<?xml versi
         </activity>
     </application>
 </manifest>''')
-open(work + '/src/com/nexora/app/MainActivity.java', 'w').write('''
-package com.nexora.app;
+open(work + '/src/' + pkg_path + '/MainActivity.java', 'w').write('''
+package ' + pkg + ';
 import android.app.Activity;
 import android.os.Bundle;
 import android.webkit.WebSettings;
@@ -79,7 +89,7 @@ def png_icon(path, size=192):
             stem = size // 6
             in_n = (stem <= x < stem * 2 or size - stem * 2 <= x < size - stem
                     or abs(x - y) < stem // 2) and stem <= y < size - stem
-            row += bytes((255, 255, 255, 255) if in_n else (15, 118, 110, 255))
+            row += bytes((255, 255, 255, 255) if in_n else (*rgb, 255))
         raw += b'\x00' + bytes(row)
     def chunk(tag, data):
         c = struct.pack('>I', len(data)) + tag + data
@@ -118,13 +128,26 @@ import zipfile
 with zipfile.ZipFile(work + '/base.apk', 'a', zipfile.ZIP_DEFLATED) as z:
     z.write(work + '/classes.dex', 'classes.dex')
 run(f'{bt}/zipalign', '-f', '4', work + '/base.apk', work + '/aligned.apk')
-run('keytool', '-genkeypair', '-keystore', work + '/key.jks', '-alias', 'nexora',
-    '-keyalg', 'RSA', '-keysize', '2048', '-validity', '10000',
-    '-storepass', 'nexora123', '-keypass', 'nexora123',
-    '-dname', 'CN=NEXORA, O=NEXORA, C=EG')
-run(f'{bt}/apksigner', 'sign', '--ks', work + '/key.jks',
-    '--ks-pass', 'pass:nexora123', '--key-pass', 'pass:nexora123',
-    '--out', out_apk, work + '/aligned.apk')
+# Sign with THIS app's own stored key when provided (same key on every
+# rebuild of the same app, different key for every other app).
+import base64
+if ident.get('keyPkcs8'):
+    open(work + '/key.pk8', 'wb').write(base64.b64decode(ident['keyPkcs8']))
+    run('openssl', 'pkcs8', '-inform', 'DER', '-nocrypt', '-in', work + '/key.pk8',
+        '-out', work + '/key.pem')
+    run('openssl', 'req', '-new', '-x509', '-key', work + '/key.pem',
+        '-out', work + '/cert.pem', '-days', '10000',
+        '-subj', '/CN=' + pkg + '/O=NEXORA/C=EG')
+    run(f'{bt}/apksigner', 'sign', '--key', work + '/key.pk8',
+        '--cert', work + '/cert.pem', '--out', out_apk, work + '/aligned.apk')
+else:
+    run('keytool', '-genkeypair', '-keystore', work + '/key.jks', '-alias', pkg,
+        '-keyalg', 'RSA', '-keysize', '2048', '-validity', '10000',
+        '-storepass', 'nexora123', '-keypass', 'nexora123',
+        '-dname', 'CN=' + pkg + ', O=NEXORA, C=EG')
+    run(f'{bt}/apksigner', 'sign', '--ks', work + '/key.jks',
+        '--ks-pass', 'pass:nexora123', '--key-pass', 'pass:nexora123',
+        '--out', out_apk, work + '/aligned.apk')
 run(f'{bt}/apksigner', 'verify', '--verbose', out_apk)
 run(f'{bt}/aapt2', 'dump', 'badging', out_apk)
 print('APK built:', out_apk, os.path.getsize(out_apk), 'bytes')
