@@ -33,7 +33,7 @@ jobs:
           python3 - <<'PY'
           import json, os
           job = json.load(open('/tmp/job.json'))
-          json.dump({'html': job['html'], 'title': job['title']},
+          json.dump({'html': job['html'], 'title': job['title'], 'identity': job.get('identity')},
                     open('/tmp/apk-job.json', 'w'), ensure_ascii=False)
           with open(os.environ['GITHUB_ENV'], 'a') as f:
               f.write(f"CHAT_ID={job['chatId']}\n")
