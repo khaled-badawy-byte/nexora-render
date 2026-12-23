@@ -520,6 +520,7 @@ async def main():
     if ONESHOT:
         print("udp egress:", "OK" if udp_selftest() else "BLOCKED", flush=True)
     in_flight = set()
+    dead_sessions = set()
     oneshot_deadline = time.time() + ONESHOT_WAIT
     oneshot_done = [0]
 
@@ -536,13 +537,22 @@ async def main():
                 print("poll rejected:", data.get("error"), flush=True)
             else:
                 for user_id, session in (data.get("sessions") or {}).items():
-                    if user_id not in clients:
+                    # A session used from two IPs at once is permanently
+                    # invalidated by Telegram (AuthKeyDuplicatedError), so
+                    # exactly ONE bridge instance may own sessions. A dead
+                    # session is not retried every poll; re-login replaces it.
+                    if user_id not in clients and session not in dead_sessions:
                         try:
                             await asyncio.wait_for(
                                 client_for(user_id, session), 45)
                         except Exception as e:
-                            print("session resume failed for", user_id,
-                                  type(e).__name__, flush=True)
+                            if type(e).__name__ == "AuthKeyDuplicatedError":
+                                dead_sessions.add(session)
+                                print("session dead (duplicated) for", user_id,
+                                      "- re-login required", flush=True)
+                            else:
+                                print("session resume failed for", user_id,
+                                      type(e).__name__, flush=True)
                 for job in data.get("logins", []):
                     if job["id"] not in in_flight:
                         in_flight.add(job["id"])
