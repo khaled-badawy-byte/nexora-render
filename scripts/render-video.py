@@ -8,7 +8,7 @@ Package: {"title": "...", "idea": "...", "voiceMode": "auto|male|female|own",
 "scenes": [{"text": "..."}]}. For voiceMode=own the user's voice note path
 comes from env NEXORA_USER_VOICE and is split across scenes by text length.
 """
-import asyncio, hashlib, json, math, os, ssl, subprocess, sys, urllib.parse, urllib.request, wave
+import asyncio, base64, hashlib, json, math, os, ssl, subprocess, sys, urllib.parse, urllib.request, wave
 
 CLIPS = [  # verified Coverr stock-library (non-premium) slugs, 1080p CDN
     ("friends-enjoying-golden-hour-7968", 2.0, 0.62),
@@ -281,7 +281,7 @@ def main():
     grade = ("eq=saturation=1.14:contrast=1.06:brightness=0.01,"
              "colorbalance=rs=0.07:gs=0.02:bs=-0.07:rm=0.04:bm=-0.04,"
              "curves=all='0/0 0.25/0.22 0.75/0.78 1/1',"
-             "unsharp=5:5:0.6:5:5:0.0,noise=alls=5:allf=t,vignette=PI/4.5")
+             "unsharp=5:5:0.6:5:5:0.0,noise=alls=3:allf=t,vignette=PI/4.5")
     inputs, fc = [], []
     for i in range(n):
         ai_img = None
@@ -290,6 +290,10 @@ def main():
             prompt = sc.get("textEn") or sc.get("visual") or pkg.get("idea") or title
             ai_img = f"{work}/ai-scene{i}.jpg"
             try:
+                if sc.get("imageB64") and not os.path.exists(ai_img):
+                    open(ai_img, "wb").write(base64.b64decode(sc["imageB64"]))
+                    if os.path.getsize(ai_img) < 20000:
+                        raise RuntimeError("Workers AI image too small")
                 if not os.path.exists(ai_img):
                     fetch_ai_image(prompt, ai_img, seed + i * 17)
                 print(f"AI scene {i+1} ready", os.path.getsize(ai_img), "bytes")
@@ -351,7 +355,8 @@ def main():
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
     run(["ffmpeg", "-v", "error", "-y", *inputs, "-filter_complex", ";".join(fc),
          "-map", "[vout]", "-map", "[aout]", "-t", f"{total:.3f}",
-         "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-profile:v", "high", "-level", "4.1",
+         "-c:v", "libx264", "-preset", "medium", "-crf", "20", "-maxrate", "6M", "-bufsize", "12M",
+         "-profile:v", "high", "-level", "4.1",
          "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart",
          "-metadata", f"title={title} — NEXORA",
          "-metadata", "comment=Video clips: Coverr stock library (non-premium), coverr.co/license. Music generated locally.",
