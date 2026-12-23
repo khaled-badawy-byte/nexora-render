@@ -24,13 +24,20 @@ jobs:
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
           pip install -q telethon py-tgcalls edge-tts
-      - name: UDP egress check
+      - name: UDP egress check (diagnostic, non-fatal)
         run: |
           python3 - <<'EOF'
           import socket
-          s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); s.settimeout(5)
-          s.sendto(bytes.fromhex("0001000800000000000000000000000000000000"),("stun.l.google.com",19302))
-          print("UDP egress OK", len(s.recvfrom(2048)[0]), "bytes")
+          dns=bytes.fromhex("12340100000100000000000003646e7306676f6f676c6503636f6d0000010001")
+          stun=bytes.fromhex("0001000800000000000000000000000000000000")
+          for host,port,payload in [("8.8.8.8",53,dns),("1.1.1.1",53,dns),("stun.l.google.com",19302,stun),("stun.cloudflare.com",3478,stun)]:
+              s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); s.settimeout(4)
+              try:
+                  s.sendto(payload,(host,port)); d,a=s.recvfrom(2048)
+                  print(host,port,"UDP OK",len(d))
+              except Exception as e:
+                  print(host,port,"UDP FAIL",type(e).__name__,e)
+              s.close()
           EOF
       - name: Run one-shot call bridge
         env:
