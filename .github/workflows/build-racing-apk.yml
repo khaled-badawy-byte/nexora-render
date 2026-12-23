@@ -1,0 +1,24 @@
+name: build-racing-apk
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build signed racing game APK
+        run: |
+          python3 - <<'PY'
+          import json
+          html = open('games/racing.html', encoding='utf-8').read()
+          json.dump({'html': html, 'title': 'لعبة سباق NEXORA'}, open('/tmp/apk-job.json','w'), ensure_ascii=False)
+          PY
+          python3 scripts/build-apk.py /tmp/apk-job.json /tmp/nexora-racing.apk /tmp/apk-build
+          ls -l /tmp/nexora-racing.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nexora-racing-apk
+          path: /tmp/nexora-racing.apk

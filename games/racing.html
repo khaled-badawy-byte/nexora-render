@@ -1,0 +1,39 @@
+<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>لعبة سباق NEXORA</title><style>
+*{box-sizing:border-box;font-family:system-ui,Tahoma,sans-serif}body{margin:0;background:#10201d;color:#fff;text-align:center}
+header{padding:12px}h1{margin:0;font-size:22px}.hud{display:flex;gap:16px;justify-content:center;font-size:16px;margin-top:6px}
+canvas{background:#2b2b2b;border-radius:14px;max-width:96vw;touch-action:none}
+button{background:#0f766e;color:#fff;border:0;border-radius:10px;padding:12px 22px;font-size:17px;margin:10px 4px;cursor:pointer}
+.ctrl{display:flex;justify-content:center;gap:14px}.ctrl button{width:92px;height:64px;font-size:26px}
+</style></head><body>
+<header><h1>🏎️ لعبة سباق NEXORA</h1><div class="hud"><span>النقاط: <b id="score">0</b></span><span>السرعة: <b id="speed">1</b></span><span>الأفضل: <b id="best">0</b></span></div></header>
+<canvas id="c" width="360" height="520"></canvas>
+<div class="ctrl"><button id="right">▶</button><button id="left">◀</button></div>
+<button id="start">ابدأ السباق</button>
+<p>حرّك العربية بالأسهم أو اللمس، وتجنب العربيات اللي جاية.</p>
+<script>
+var cv=document.getElementById('c'),x=cv.getContext('2d'),lane=1,carX=150,obs=[],score=0,speed=3,run=false,frame=0;
+var best=+localStorage.getItem('nexora-race-best')||0;document.getElementById('best').textContent=best;
+function draw(){x.fillStyle='#2b2b2b';x.fillRect(0,0,360,520);
+x.strokeStyle='#fff';x.setLineDash([28,24]);x.lineDashOffset=-frame*speed;
+[120,240].forEach(function(l){x.beginPath();x.moveTo(l,0);x.lineTo(l,520);x.stroke()});x.setLineDash([]);
+obs.forEach(function(o){x.fillStyle=o.c;x.fillRect(o.x,o.y,56,92);x.fillStyle='#bfe3ff';x.fillRect(o.x+8,o.y+16,40,24);x.fillRect(o.x+8,o.y+56,40,18)});
+x.fillStyle='#e11d48';x.fillRect(carX,408,56,92);x.fillStyle='#ffe4e6';x.fillRect(carX+8,428,40,24);x.fillRect(carX+8,466,40,18);
+x.fillStyle='#111';[[carX,420],[carX+46,420],[carX,478],[carX+46,478]].forEach(function(w){x.fillRect(w[0],w[1],10,18)});}
+function step(){if(!run)return;frame++;carX+=((lane*120+32)-carX)*.25;
+if(frame%55===0)obs.push({x:[32,152,272][Math.floor(Math.random()*3)],y:-100,c:['#2563eb','#f59e0b','#16a34a','#9333ea'][frame%4]});
+obs.forEach(function(o){o.y+=speed});obs=obs.filter(function(o){return o.y<560});
+for(var i=0;i<obs.length;i++){var o=obs[i];if(Math.abs(o.x-carX)<50&&o.y+92>408&&o.y<500){run=false;
+if(score>best){best=score;localStorage.setItem('nexora-race-best',best);document.getElementById('best').textContent=best}
+document.getElementById('start').textContent='خسرت! العب تاني';draw();return}}
+score++;if(score%600===0)speed++;document.getElementById('score').textContent=score;
+document.getElementById('speed').textContent=speed-2;draw();requestAnimationFrame(step)}
+function go(d){lane=Math.max(0,Math.min(2,lane+d))}
+document.getElementById('left').onclick=function(){go(1)};document.getElementById('right').onclick=function(){go(-1)};
+addEventListener('keydown',function(e){if(e.key==='ArrowLeft')go(1);if(e.key==='ArrowRight')go(-1)});
+cv.addEventListener('touchstart',function(e){var t=e.touches[0],r=cv.getBoundingClientRect();go(t.clientX-r.left>r.width/2?-1:1)});
+document.getElementById('start').onclick=function(){obs=[];score=0;speed=3;frame=0;lane=1;run=true;
+document.getElementById('start').textContent='السباق شغال';step()};
+draw();
+</script></body></html>
