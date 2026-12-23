@@ -1,0 +1,71 @@
+name: render-video
+# Renders a real vertical MP4 for NEXORA on the free runner and POSTs it
+# back to the Worker, which sends it to the user's Telegram chat.
+# Scene text is fetched from the Worker with a one-job token; it never
+# appears in workflow inputs or logs.
+on:
+  workflow_dispatch:
+    inputs:
+      video_id:
+        description: "NEXORA video item id"
+        required: true
+        type: string
+      job_token:
+        description: "One-job fetch token"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch render job from NEXORA Worker
+        env:
+          VIDEO_ID: ${{ inputs.video_id }}
+          JOB_TOKEN: ${{ inputs.job_token }}
+        run: |
+          curl -sS -f "https://nexora.khaledhany2510.workers.dev/api/video/render-job?id=$VIDEO_ID&token=$JOB_TOKEN" -o /tmp/job.json
+          python3 - <<'PY'
+          import json, os
+          job = json.load(open('/tmp/job.json'))
+          json.dump(job['pkg'], open('/tmp/package.json', 'w'), ensure_ascii=False)
+          with open(os.environ['GITHUB_ENV'], 'a') as f:
+              f.write(f"CHAT_ID={job['chatId']}\n")
+              f.write(f"TITLE={job['title']}\n")
+          print('job fetched, scenes:', len(job['pkg'].get('scenes', [])))
+          PY
+      - name: Install ffmpeg and Arabic font
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg fonts-noto-core > /dev/null
+          fc-list | grep -i "Noto Sans Arabic" | head -2 || sudo apt-get install -y -qq fonts-noto-extra > /dev/null
+      - name: Install edge-tts
+        run: pip install -q edge-tts
+      - name: Render MP4
+        run: python3 scripts/render-video.py /tmp/package.json /tmp/nexora-video.mp4 /tmp/nexora-render
+      - name: Probe result
+        run: |
+          ffprobe -v error -show_entries format=duration,size -show_entries stream=codec_name,width,height -of default=noprint_wrappers=1 /tmp/nexora-video.mp4
+      - name: Send MP4 back to NEXORA Worker
+        env:
+          RENDER_CALLBACK_SECRET: ${{ secrets.RENDER_CALLBACK_SECRET }}
+          VIDEO_ID: ${{ inputs.video_id }}
+        run: |
+          curl -sS -f -X POST "https://nexora.khaledhany2510.workers.dev/api/video/render-callback" \
+            -H "x-render-secret: $RENDER_CALLBACK_SECRET" \
+            -F "file=@/tmp/nexora-video.mp4;type=video/mp4" \
+            -F "chat_id=$CHAT_ID" -F "video_id=$VIDEO_ID" -F "title=$TITLE" -F "status=done"
+      - name: Report failure to NEXORA Worker
+        if: failure() && env.CHAT_ID != ''
+        env:
+          RENDER_CALLBACK_SECRET: ${{ secrets.RENDER_CALLBACK_SECRET }}
+          VIDEO_ID: ${{ inputs.video_id }}
+        run: |
+          curl -sS -X POST "https://nexora.khaledhany2510.workers.dev/api/video/render-callback" \
+            -H "x-render-secret: $RENDER_CALLBACK_SECRET" \
+            -F "chat_id=$CHAT_ID" -F "video_id=$VIDEO_ID" -F "title=$TITLE" -F "status=failed" || true
