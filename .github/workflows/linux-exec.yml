@@ -1,0 +1,19 @@
+name: linux-exec
+on:
+  workflow_dispatch: {}
+permissions:
+  contents: read
+concurrency:
+  group: nexora-linux-exec
+  cancel-in-progress: false
+jobs:
+  exec:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run queued NEXORA Linux jobs
+        env:
+          NEXORA_LINUX_AGENT_SECRET: ${{ secrets.NEXORA_LINUX_AGENT_SECRET }}
+          NEXORA_LINUX_WORKDIR: /tmp/nexora-work
+        run: python3 scripts/linux-agent-oneshot.py
