@@ -1,0 +1,12 @@
+name: build-timetable
+on: workflow_dispatch
+permissions: {contents: read}
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 scripts/build-apk.py timetable-job.json timetable.apk /tmp/apk-build
+      - uses: actions/upload-artifact@v4
+        with: {name: timetable-apk, path: timetable.apk}
