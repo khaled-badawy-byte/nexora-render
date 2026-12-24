@@ -12,11 +12,11 @@ import json, os, shutil, struct, subprocess, sys, zlib
 
 job = json.load(open(sys.argv[1], encoding='utf-8'))
 out_apk, work = sys.argv[2], sys.argv[3]
-html, title = job['html'], job.get('title') or 'تطبيق NEXORA'
+html, title = job['html'], job.get('title') or 'تطبيق زافي'
 # Independent identity per app: own package, version, icon color and
 # signing key, so different apps install side by side with no conflict.
 ident = job.get('identity') or {}
-pkg = ident.get('package') or 'com.nexora.app'
+pkg = ident.get('package') or 'com.zafi.app'
 vcode = int(ident.get('versionCode') or 1)
 vname = str(ident.get('versionName') or '1.0')
 label = str(ident.get('label') or title)[:40]
@@ -47,9 +47,7 @@ open(work + '/AndroidManifest.xml', 'w', encoding='utf-8').write(f'''<?xml versi
         </activity>
     </application>
 </manifest>''')
-open(work + '/src/' + pkg_path + '/MainActivity.java', 'w').write('''
-package ' + pkg + ';
-import android.app.Activity;
+open(work + '/src/' + pkg_path + '/MainActivity.java', 'w').write('\npackage ' + pkg + ';\n' + '''import android.app.Activity;
 import android.os.Bundle;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
@@ -137,17 +135,29 @@ if ident.get('keyPkcs8'):
         '-out', work + '/key.pem')
     run('openssl', 'req', '-new', '-x509', '-key', work + '/key.pem',
         '-out', work + '/cert.pem', '-days', '10000',
-        '-subj', '/CN=' + pkg + '/O=NEXORA/C=EG')
+        '-subj', '/CN=' + pkg + '/O=ZAFI/C=EG')
     run(f'{bt}/apksigner', 'sign', '--key', work + '/key.pk8',
         '--cert', work + '/cert.pem', '--out', out_apk, work + '/aligned.apk')
 else:
     run('keytool', '-genkeypair', '-keystore', work + '/key.jks', '-alias', pkg,
         '-keyalg', 'RSA', '-keysize', '2048', '-validity', '10000',
-        '-storepass', 'nexora123', '-keypass', 'nexora123',
-        '-dname', 'CN=' + pkg + ', O=NEXORA, C=EG')
+        '-storepass', 'zafi12345', '-keypass', 'zafi12345',
+        '-dname', 'CN=' + pkg + ', O=ZAFI, C=EG')
     run(f'{bt}/apksigner', 'sign', '--ks', work + '/key.jks',
-        '--ks-pass', 'pass:nexora123', '--key-pass', 'pass:nexora123',
+        '--ks-pass', 'pass:zafi12345', '--key-pass', 'pass:zafi12345',
         '--out', out_apk, work + '/aligned.apk')
 run(f'{bt}/apksigner', 'verify', '--verbose', out_apk)
-run(f'{bt}/aapt2', 'dump', 'badging', out_apk)
+# Install/run sanity check before delivery: package, label, launcher
+# activity, permissions, dex and assets must all be present.
+badging = subprocess.run([f'{bt}/aapt2', 'dump', 'badging', out_apk],
+    check=True, capture_output=True, text=True).stdout
+print(badging)
+assert f"package: name='{pkg}'" in badging, 'package mismatch'
+assert 'launchable-activity' in badging, 'no launcher activity'
+assert 'android.permission.INTERNET' in badging, 'internet permission missing'
+with zipfile.ZipFile(out_apk) as z:
+    names = z.namelist()
+    assert 'classes.dex' in names and 'assets/index.html' in names, 'dex/assets missing'
+    assert z.getinfo('assets/index.html').file_size > 1000, 'app html too small'
+print('APK verified: package, launcher, permission, dex, assets OK')
 print('APK built:', out_apk, os.path.getsize(out_apk), 'bytes')
