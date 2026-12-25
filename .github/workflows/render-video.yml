@@ -1,18 +1,31 @@
 name: render-video
-# Renders a real vertical MP4 for NEXORA on the free runner and POSTs it
+# Renders a real vertical MP4 for ZAFI on the free runner and POSTs it
 # back to the Worker, which sends it to the user's Telegram chat.
-# Scene text is fetched from the Worker with a one-job token; it never
-# appears in workflow inputs or logs.
+# Normal path: scene text is fetched from the Worker with a one-job
+# sealed token; it never appears in workflow inputs or logs.
+# Resend path: package_json + chat_id inputs render directly.
 on:
   workflow_dispatch:
     inputs:
       video_id:
-        description: "NEXORA video item id"
+        description: "ZAFI video item id"
         required: true
         type: string
       job_token:
         description: "One-job fetch token"
-        required: true
+        required: false
+        type: string
+      package_json:
+        description: "Resend only: video package JSON"
+        required: false
+        type: string
+      chat_id:
+        description: "Resend only: Telegram chat id"
+        required: false
+        type: string
+      title:
+        description: "Resend only: video title"
+        required: false
         type: string
 
 permissions:
@@ -24,12 +37,16 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
-      - name: Fetch render job from NEXORA Worker
+      - name: Fetch render job from ZAFI Worker
+        if: inputs.package_json == ''
         env:
           VIDEO_ID: ${{ inputs.video_id }}
           JOB_TOKEN: ${{ inputs.job_token }}
         run: |
-          curl -sS -f "https://nexora.khaledhany2510.workers.dev/api/video/render-job?id=$VIDEO_ID&token=$JOB_TOKEN" -o /tmp/job.json
+          for i in 1 2 3; do
+            curl -sS -f "https://zafi.khaledhany2510.workers.dev/api/video/render-job?id=$VIDEO_ID&token=$JOB_TOKEN" -o /tmp/job.json && break
+            sleep 5
+          done
           python3 - <<'PY'
           import json, os
           job = json.load(open('/tmp/job.json'))
@@ -39,6 +56,16 @@ jobs:
               f.write(f"TITLE={job['title']}\n")
           print('job fetched, scenes:', len(job['pkg'].get('scenes', [])))
           PY
+      - name: Write resend package
+        if: inputs.package_json != ''
+        env:
+          PACKAGE_JSON: ${{ inputs.package_json }}
+          IN_CHAT_ID: ${{ inputs.chat_id }}
+          IN_TITLE: ${{ inputs.title }}
+        run: |
+          printf '%s' "$PACKAGE_JSON" > /tmp/package.json
+          echo "CHAT_ID=$IN_CHAT_ID" >> "$GITHUB_ENV"
+          echo "TITLE=$IN_TITLE" >> "$GITHUB_ENV"
       - name: Install ffmpeg and Arabic font
         run: |
           sudo apt-get update -qq
@@ -47,25 +74,25 @@ jobs:
       - name: Install edge-tts
         run: pip install -q edge-tts
       - name: Render MP4
-        run: python3 scripts/render-video.py /tmp/package.json /tmp/nexora-video.mp4 /tmp/nexora-render
+        run: python3 scripts/render-video.py /tmp/package.json /tmp/zafi-video.mp4 /tmp/zafi-render
       - name: Probe result
         run: |
-          ffprobe -v error -show_entries format=duration,size -show_entries stream=codec_name,width,height -of default=noprint_wrappers=1 /tmp/nexora-video.mp4
-      - name: Send MP4 back to NEXORA Worker
+          ffprobe -v error -show_entries format=duration,size -show_entries stream=codec_name,width,height -of default=noprint_wrappers=1 /tmp/zafi-video.mp4
+      - name: Send MP4 back to ZAFI Worker
         env:
           RENDER_CALLBACK_SECRET: ${{ secrets.RENDER_CALLBACK_SECRET }}
           VIDEO_ID: ${{ inputs.video_id }}
         run: |
-          curl -sS -f -X POST "https://nexora.khaledhany2510.workers.dev/api/video/render-callback" \
+          curl -sS -f -X POST "https://zafi.khaledhany2510.workers.dev/api/video/render-callback" \
             -H "x-render-secret: $RENDER_CALLBACK_SECRET" \
-            -F "file=@/tmp/nexora-video.mp4;type=video/mp4" \
+            -F "file=@/tmp/zafi-video.mp4;type=video/mp4" \
             -F "chat_id=$CHAT_ID" -F "video_id=$VIDEO_ID" -F "title=$TITLE" -F "status=done"
-      - name: Report failure to NEXORA Worker
+      - name: Report failure to ZAFI Worker
         if: failure() && env.CHAT_ID != ''
         env:
           RENDER_CALLBACK_SECRET: ${{ secrets.RENDER_CALLBACK_SECRET }}
           VIDEO_ID: ${{ inputs.video_id }}
         run: |
-          curl -sS -X POST "https://nexora.khaledhany2510.workers.dev/api/video/render-callback" \
+          curl -sS -X POST "https://zafi.khaledhany2510.workers.dev/api/video/render-callback" \
             -H "x-render-secret: $RENDER_CALLBACK_SECRET" \
             -F "chat_id=$CHAT_ID" -F "video_id=$VIDEO_ID" -F "title=$TITLE" -F "status=failed" || true
