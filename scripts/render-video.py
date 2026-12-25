@@ -205,9 +205,11 @@ def make_voice(texts, work, voice_mode="auto", user_audio=None, voice_name=None)
         if voice_mode == "tts" and voice_name:
             voices = (voice_name, "ar-EG-ShakirNeural", "ar-EG-SalmaNeural")
         elif voice_mode == "female":
-            voices = ("ar-EG-SalmaNeural", "ar-EG-ShakirNeural")
+            voices = ("ar-EG-SalmaNeural", "ar-EG-SalmaNeural", "ar-EG-ShakirNeural")
         else:
-            voices = ("ar-EG-ShakirNeural", "ar-EG-SalmaNeural")
+            # Retry the same voice first: one transient TTS failure must
+            # not flip the narrator gender mid-video.
+            voices = ("ar-EG-ShakirNeural", "ar-EG-ShakirNeural", "ar-EG-SalmaNeural")
         for voice in voices:
             try:
                 asyncio.run(tts_one(text, raw, voice))
