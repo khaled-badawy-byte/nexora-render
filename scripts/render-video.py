@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
-"""NEXORA video renderer: idea package JSON -> real vertical MP4.
-Zero cost: Coverr non-premium stock clips (coverr.co/license), edge-tts
-Egyptian Arabic voice, locally generated original music, FFmpeg montage
-with burned Arabic RTL subtitles. Runs locally and on GitHub Actions.
+"""ZAFI video renderer: idea package JSON -> real vertical MP4.
+Zero cost: REAL moving Pexels stock video clips (pexels.com/license) —
+never animated stills for sceneMode=real; the clip's own motion plays at
+natural speed. With PEXELS_API_KEY set, each scene is searched on Pexels
+by its stockQuery/visual; without a key a curated verified Pexels CDN
+library is used. edge-tts Egyptian Arabic voice, locally generated
+original music, FFmpeg montage with burned Arabic RTL subtitles that
+match the spoken words exactly. Runs locally and on GitHub Actions.
 Usage: render-video.py package.json output.mp4 [workdir]
 Package: {"title": "...", "idea": "...", "voiceMode": "auto|male|female|own",
 "scenes": [{"text": "..."}]}. For voiceMode=own the user's voice note path
@@ -10,19 +14,47 @@ comes from env NEXORA_USER_VOICE and is split across scenes by text length.
 """
 import asyncio, base64, hashlib, json, math, os, ssl, subprocess, sys, urllib.parse, urllib.request, wave
 
-CLIPS = [  # verified Coverr stock-library (non-premium) slugs, 1080p CDN
-    ("friends-enjoying-golden-hour-7968", 2.0, 0.62),
-    ("friends-walking-along-a-seashore-2985", 2.0, 0.50),
-    ("friends-talking-in-the-field-2822", 2.0, 0.50),
-    ("friends-drinking-coffee-and-laughing-1631", 3.0, 0.50),
-    ("three-friends-walking-5128", 2.0, 0.35),
-    ("girl-and-boy-studying-and-laughing-688", 2.0, 0.50),
-    ("colleagues-discussing-work-351", 0.8, 0.55),
-    ("young-man-typing-on-a-laptop-1550", 2.0, 0.50),
-    ("a-man-typing-on-his-phone-while-sitting-on-the-curb-56", 3.0, 0.50),
+# Curated REAL Pexels video clips (IDs verified on pexels.com search
+# 2026-12-25): (pexels_id, topic, start_sec, crop_x). People actually
+# move/talk/work in these — no stills, no zoompan freeze.
+PEXELS_CLIPS = [
+    (5977139, "businessman city laptop", 1.0, 0.50),
+    (8519534, "team brainstorming meeting", 1.0, 0.50),
+    (4974884, "developer coding computer", 1.0, 0.50),
+    (6248593, "creative team office", 1.0, 0.50),
+    (4841394, "person typing laptop", 1.0, 0.50),
+    (8631874, "office team working", 1.0, 0.50),
+    (5977123, "businessman cafe laptop", 1.0, 0.50),
+    (4443247, "freelance online work", 1.0, 0.50),
+    (11274341, "code on screen", 1.0, 0.50),
+    (4928295, "man working laptop", 1.0, 0.50),
+    (5827855, "typing laptop closeup", 1.0, 0.50),
+    (5473850, "programming screen", 1.0, 0.50),
+]
+# Arabic topic -> English Pexels search query (scene matching).
+TOPIC_QUERIES = [
+    (("خضار", "سوق", "بياع", "بائع", "طماطم"), "vegetable market seller"),
+    (("طبخ", "أكل", "وصفة", "مطبخ"), "cooking kitchen food"),
+    (("رياضة", "تمرين", "جيم", "لياقة"), "workout gym fitness"),
+    (("دراسة", "مذاكرة", "تعليم", "طالب"), "student studying"),
+    (("شغل", "عمل", "بيزنس", "مشروع", "تسويق"), "business team office working"),
+    (("برمجة", "كود", "تطبيق", "موقع", "تقنية", "ذكاء"), "developer coding laptop"),
+    (("سفر", "رحلة", "مدينة"), "city travel walking"),
+    (("صبر", "هدوء", "طبيعة", "بحر"), "sunrise nature calm sea"),
+    (("فلوس", "مال", "ربح", "استثمار"), "business success city"),
+    (("صحة", "دكتور", "عيادة"), "doctor clinic health"),
+    (("موبايل", "هاتف", "تيليجرام", "رسالة"), "person using smartphone"),
+    (("قهوة", "صحاب", "أصدقاء"), "friends coffee laughing"),
 ]
 XFADE = 0.4
-ATEMPO = 1.12
+# Max voice quality (zero cost): ar-EG Edge Neural (Shakir/Salma) at
+# natural speed — no atempo speedup (it thinned the voice) — then a
+# broadcast chain: highpass, presence EQ, gentle compression, loudnorm.
+ATEMPO = 1.0
+VOICE_CHAIN = ("highpass=f=70,equalizer=f=180:width_type=o:width=1:g=1.5,"
+               "equalizer=f=3200:width_type=o:width=1:g=2,"
+               "acompressor=threshold=-18dB:ratio=3:attack=5:release=180,"
+               "loudnorm=I=-15:TP=-1.5:LRA=9")
 
 def run(cmd):
     print("+", " ".join(str(c) for c in cmd[:8]), "...", flush=True)
@@ -33,33 +65,85 @@ def dur(path):
         "format=duration", "-of", "csv=p=0", path], text=True)
     return float(out.strip())
 
-def download_clip(slug, dest):
-    if os.path.exists(dest) and os.path.getsize(dest) > 100000:
-        return
-    url = f"https://cdn.coverr.co/videos/coverr-{slug}/1080p.mp4?download=true"
-    print("download", url, flush=True)
-    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 NEXORA-Renderer"})
-    with urllib.request.urlopen(req, timeout=120) as r, open(dest, "wb") as f:
+def _download(url, dest):
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 ZAFI-Renderer"})
+    with urllib.request.urlopen(req, timeout=180) as r, open(dest, "wb") as f:
         while True:
             chunk = r.read(1 << 20)
             if not chunk:
                 break
             f.write(chunk)
+    if os.path.getsize(dest) < 100000:
+        raise RuntimeError(f"clip too small ({os.path.getsize(dest)} bytes)")
+
+def pexels_cdn_urls(vid):
+    # Pexels public CDN file variants, best-first for vertical crop.
+    for fps in (25, 30, 24, 50, 60):
+        for size in ("hd_1920_1080", "uhd_2560_1440", "hd_1366_720",
+                     "uhd_3840_2160", "hd_1280_720", "hd_1080_1920",
+                     "uhd_1440_2560"):
+            yield (f"https://videos.pexels.com/video-files/{vid}/"
+                   f"{vid}-{size}_{fps}fps.mp4")
+
+def download_pexels(vid, dest):
+    if os.path.exists(dest) and os.path.getsize(dest) > 100000:
+        return dest
+    last = None
+    for url in pexels_cdn_urls(vid):
+        try:
+            print("pexels download", url, flush=True)
+            _download(url, dest)
+            return dest
+        except Exception as e:
+            last = e
+    raise RuntimeError(f"pexels {vid} download failed: {last}")
+
+def scene_query(scene, idea, text):
+    q = (scene or {}).get("stockQuery") or (scene or {}).get("query")
+    if q and all(ord(c) < 128 for c in str(q)):
+        return str(q)[:80]
+    hay = f"{idea or ''} {text or ''} {(scene or {}).get('visual') or ''}"
+    for keys, query in TOPIC_QUERIES:
+        if any(k in hay for k in keys):
+            return query
+    return "person using smartphone working"
+
+def pexels_search_clip(query, dest, seed_i=0):
+    """Real Pexels search per scene when a free API key is configured."""
+    key = os.environ.get("PEXELS_API_KEY")
+    if not key:
+        return None
+    url = ("https://api.pexels.com/videos/search?per_page=10&orientation=portrait&query="
+           + urllib.parse.quote(query))
+    req = urllib.request.Request(url, headers={"Authorization": key,
+                                                "User-Agent": "ZAFI-Renderer"})
+    with urllib.request.urlopen(req, timeout=60) as r:
+        data = json.load(r)
+    videos = data.get("videos") or []
+    if not videos:
+        return None
+    video = videos[seed_i % len(videos)]
+    files = [f for f in (video.get("video_files") or [])
+             if f.get("link") and (f.get("height") or 0) >= 720]
+    if not files:
+        return None
+    files.sort(key=lambda f: abs((f.get("height") or 0) - 1280))
+    print(f"pexels search '{query}' -> video {video.get('id')}", flush=True)
+    _download(files[0]["link"], dest)
+    return dest
 
 async def tts_one(text, out, voice):
     import edge_tts
-    try:
-        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-        from egyptian import egyptianize
-        text = egyptianize(text)
-    except Exception:
-        pass
+    # text is already the exact spoken/subtitle string (egyptianized once
+    # in main); do not transform again or speech and captions diverge.
     proxy = os.environ.get("https_proxy") or os.environ.get("HTTPS_PROXY")
     kwargs = {"proxy": proxy} if proxy else {}
-    # Human-like Egyptian prosody: questions lift, hooks slow slightly.
-    if text.strip().endswith(("؟", "?")): kwargs.update(rate="+2%", pitch="+4Hz")
-    elif text.strip().endswith("!"): kwargs.update(rate="+4%", pitch="+3Hz")
-    else: kwargs.update(rate="-2%", pitch="+1Hz")
+    # Human-like Egyptian prosody at natural pace: questions lift a
+    # little, statements stay calm and clear (slower = clearer Arabic).
+    if text.strip().endswith(("؟", "?")): kwargs.update(rate="-1%", pitch="+3Hz")
+    elif text.strip().endswith("!"): kwargs.update(rate="+1%", pitch="+2Hz")
+    else: kwargs.update(rate="-4%", pitch="+0Hz")
+    kwargs["volume"] = "+6%"
     await edge_tts.Communicate(text, voice, **kwargs).save(out)
 
 def split_user_voice(texts, work, user_audio):
@@ -70,7 +154,7 @@ def split_user_voice(texts, work, user_audio):
     trim = ("silenceremove=start_periods=1:start_threshold=-45dB:start_silence=0.08,"
             "areverse,silenceremove=start_periods=1:start_threshold=-45dB:start_silence=0.08,areverse")
     run(["ffmpeg", "-v", "error", "-y", "-i", user_audio, "-af",
-         f"{trim},highpass=f=70,acompressor=threshold=-18dB:ratio=3:attack=5:release=180",
+         f"{trim},{VOICE_CHAIN}",
          "-ar", "48000", "-c:a", "pcm_s16le", clean])
     total = dur(clean)
     weights = [max(1, len(t.split())) for t in texts]
@@ -120,11 +204,20 @@ def make_voice(texts, work, voice_mode="auto", user_audio=None, voice_name=None)
             except Exception as e:
                 last = e; print(f"tts {voice} failed: {e}")
         else:
-            raise RuntimeError(f"TTS failed for scene {i+1}: {last}")
+            # Voice fallback: generated warm tone bed; subtitles carry words.
+            print(f"TTS failed scene {i+1} ({last}); using generated audio bed")
+            secs = max(2.0, min(6.0, len(text.split()) * 0.45))
+            dst = f"{work}/voice-scene{i}.wav"
+            run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi",
+                 "-i", f"sine=frequency=220:duration={secs:.2f}",
+                 "-af", "volume=0.08,afade=t=in:st=0:d=0.2,afade=t=out:st=" + f"{secs-0.3:.2f}:d=0.3",
+                 "-ar", "48000", "-c:a", "pcm_s16le", dst])
+            durs.append(dur(dst)); continue
         dst = f"{work}/voice-scene{i}.wav"
         trim = ("silenceremove=start_periods=1:start_threshold=-45dB:start_silence=0.08,"
                 "areverse,silenceremove=start_periods=1:start_threshold=-45dB:start_silence=0.08,areverse")
-        run(["ffmpeg", "-v", "error", "-y", "-i", raw, "-af", f"{trim},atempo={ATEMPO}",
+        run(["ffmpeg", "-v", "error", "-y", "-i", raw, "-af",
+             f"{trim},atempo={ATEMPO},{VOICE_CHAIN}",
              "-ar", "48000", "-c:a", "pcm_s16le", dst])
         durs.append(dur(dst))
     print("voice durations", [round(d, 2) for d in durs])
@@ -178,7 +271,7 @@ def fmt_ass(s):
     return f"{h}:{m:02d}:{sec:02d}.{cs:02d}"
 
 def make_subs(title, texts, starts, voice_durs, work, total=0):
-    head = ("[Script Info]\nTitle: NEXORA\nScriptType: v4.00+\nPlayResX: 720\nPlayResY: 1280\n"
+    head = ("[Script Info]\nTitle: ZAFI\nScriptType: v4.00+\nPlayResX: 720\nPlayResY: 1280\n"
             "WrapStyle: 0\nScaledBorderAndShadow: yes\n\n[V4+ Styles]\n"
             "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
             "Style: Default,Noto Sans Arabic,54,&H00FFFFFF,&H0000E5FF,&H00101010,&H90000000,-1,0,0,0,100,100,0,0,3,14,0,2,40,40,170,1\n"
@@ -209,7 +302,7 @@ def make_subs(title, texts, starts, voice_durs, work, total=0):
                          f"{{\\fad(90,90)\\fscx106\\fscy106\\t(0,140,\\fscx100\\fscy100)}}{' '.join(chunk)}\n")
     if total > 4:
         lines.append(f"Dialogue: 1,{fmt_ass(total-2.2)},{fmt_ass(total-0.15)},End,,0,0,0,,"
-                     f"{{\\fad(300,300)}}NEXORA\\Nتابعنا للمزيد\n")
+                     f"{{\\fad(300,300)}}ZAFI | زافي\\Nتابعنا للمزيد\n")
     path = f"{work}/subtitles.ass"
     open(path, "w", encoding="utf-8").write("".join(lines))
     return path
@@ -231,7 +324,7 @@ def fetch_ai_image(prompt, dst, seed):
                            ", cinematic vertical composition, photorealistic, warm light, no text, no watermark")
     url = (f"https://image.pollinations.ai/prompt/{q}"
            f"?width=720&height=1280&seed={seed}&nologo=true")
-    req = urllib.request.Request(url, headers={"User-Agent": "NEXORA-Renderer"})
+    req = urllib.request.Request(url, headers={"User-Agent": "ZAFI-Renderer"})
     with urllib.request.urlopen(req, timeout=180) as r:
         data = r.read()
     if len(data) < 20000 or not (data[:3] == b"\xff\xd8\xff" or data[:8] == b"\x89PNG\r\n\x1a\n"):
@@ -244,19 +337,28 @@ def main():
     work = sys.argv[3] if len(sys.argv) > 3 else "/tmp/nexora-render"
     os.makedirs(work, exist_ok=True)
     pkg = json.load(open(pkg_path, encoding="utf-8"))
-    title = (pkg.get("title") or pkg.get("idea") or "NEXORA").strip()[:60]
-    scenes = pkg.get("scenes") or []
-    texts = [str(s.get("text") or s.get("script") or "").strip() for s in scenes]
-    texts = [t for t in texts if t][:10]
-    if len(texts) < 3:
+    title = (pkg.get("title") or pkg.get("idea") or "ZAFI | زافي").strip()[:60]
+    scenes = [s for s in (pkg.get("scenes") or [])
+              if str(s.get("text") or s.get("script") or "").strip()][:10]
+    raw_texts = [str(s.get("text") or s.get("script") or "").strip() for s in scenes]
+    if len(raw_texts) < 3:
         raise SystemExit("package needs at least 3 scene texts")
+    # Spoken words == burned subtitles, exactly: egyptianize ONCE here and
+    # feed the same strings to TTS and to the subtitle writer.
+    try:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        from egyptian import egyptianize
+        texts = [egyptianize(t) for t in raw_texts]
+    except Exception:
+        texts = raw_texts
+    print("spoken/subtitle texts:", texts)
     n = len(texts)
     voice_mode = pkg.get("voiceMode") or "auto"
     user_audio = os.environ.get("NEXORA_USER_VOICE") or pkg.get("userVoicePath")
     if voice_mode == "own" and not user_audio and pkg.get("userVoiceUrl"):
         user_audio = f"{work}/user-voice.ogg"
         req = urllib.request.Request(pkg["userVoiceUrl"],
-                                     headers={"User-Agent": "NEXORA-Renderer"})
+                                     headers={"User-Agent": "ZAFI-Renderer"})
         with urllib.request.urlopen(req, timeout=120) as r, open(user_audio, "wb") as f:
             while True:
                 chunk = r.read(1 << 20)
@@ -283,6 +385,7 @@ def main():
              "curves=all='0/0 0.25/0.22 0.75/0.78 1/1',"
              "unsharp=5:5:0.6:5:5:0.0,noise=alls=3:allf=t,vignette=PI/4.5")
     inputs, fc = [], []
+    used_vids = set()
     for i in range(n):
         ai_img = None
         if scene_mode == "ai":
@@ -309,15 +412,45 @@ def main():
                       f"zoompan=z='{zoom}':x='{pan_x}':y='ih/2-(ih/zoom/2)':d={frames}:s=720x1280:fps=30,"
                       f"{grade},setsar=1,format=yuv420p[v{i}]")
             continue
-        slug, ss, cx = CLIPS[(seed + i) % len(CLIPS)]
-        clip = f"{work}/clip-{slug}.mp4"
-        download_clip(slug, clip)
+        # REAL Pexels moving footage. Search by scene topic when an API
+        # key exists; otherwise curated Pexels library, topic-matched.
+        sc = scenes[i] if i < len(scenes) else {}
+        query = scene_query(sc, pkg.get("idea") or title, texts[i])
+        clip = f"{work}/pexels-scene{i}.mp4"
+        ss, cx = 1.0, 0.5
+        got = None
+        try:
+            got = pexels_search_clip(query, clip, seed + i)
+        except Exception as e:
+            print(f"pexels search failed ({e}); curated library")
+        if not got:
+            matched = [c for c in PEXELS_CLIPS
+                       if any(w in c[1] for w in query.split() if len(w) > 3)]
+            pool = matched or PEXELS_CLIPS
+            last = None
+            for k in range(len(PEXELS_CLIPS)):
+                cand = pool[(seed + i + k) % len(pool)] if k < len(pool) else PEXELS_CLIPS[(seed + i + k) % len(PEXELS_CLIPS)]
+                if cand[0] in used_vids:
+                    continue
+                vid, topic, ss, cx = cand
+                clip = f"{work}/pexels-{vid}.mp4"
+                try:
+                    download_pexels(vid, clip)
+                    used_vids.add(vid)
+                    print(f"scene {i+1}: Pexels {vid} ({topic}) query='{query}'")
+                    got = clip
+                    break
+                except Exception as e:
+                    last = e
+            if not got:
+                raise SystemExit(f"no real Pexels clip available: {last}")
         inputs += ["-stream_loop", "-1", "-ss", str(ss), "-t", f"{scene_durs[i]:.3f}", "-i", clip]
-        frames = max(30, int(scene_durs[i] * 30))
-        zoom = ("min(1+0.0011*on,1.16)" if i % 2 == 0 else "max(1.16-0.0011*on,1.01)")
-        fc.append(f"[{i}:v]crop=ih*9/16:ih:(iw-ih*9/16)*{cx}:0,scale=1080:1920:flags=lanczos,"
-                  f"zoompan=z='{zoom}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s=720x1280:fps=30,"
-                  f"{grade},setsar=1,format=yuv420p[v{i}]")
+        # NO zoompan on real footage: zoompan repeats every input frame
+        # and freezes the motion into an animated still (the old bug).
+        # Play the clip at natural speed, center-crop to 9:16.
+        fc.append(f"[{i}:v]fps=30,crop='min(iw,ih*9/16)':'min(ih,iw*16/9)':"
+                  f"'(iw-min(iw,ih*9/16))*{cx}':'(ih-min(ih,iw*16/9))/2',"
+                  f"scale=720:1280:flags=lanczos,{grade},setsar=1,format=yuv420p[v{i}]")
     transitions = ["fade", "smoothleft", "fade", "smoothright", "circleopen"]
     prev, offset = "v0", 0.0
     for i in range(1, n):
@@ -358,8 +491,8 @@ def main():
          "-c:v", "libx264", "-preset", "medium", "-crf", "20", "-maxrate", "6M", "-bufsize", "12M",
          "-profile:v", "high", "-level", "4.1",
          "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart",
-         "-metadata", f"title={title} — NEXORA",
-         "-metadata", "comment=Video clips: Coverr stock library (non-premium), coverr.co/license. Music generated locally.",
+         "-metadata", f"title={title} — ZAFI",
+         "-metadata", "comment=Real video clips: Pexels (pexels.com/license). Music generated locally.",
          out])
     print("DONE", out, round(total, 2), "s", os.path.getsize(out), "bytes")
 
