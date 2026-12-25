@@ -30,6 +30,11 @@ PEXELS_CLIPS = [
     (4928295, "man working laptop", 1.0, 0.50),
     (5827855, "typing laptop closeup", 1.0, 0.50),
     (5473850, "programming screen", 1.0, 0.50),
+    # Vegetable market (frames verified 2026-12-25): real sellers,
+    # onions/potatoes/greens stalls, people moving and weighing.
+    (29695848, "vegetable market seller fresh tomatoes onions potatoes stall", 2.0, 0.50),
+    (29695858, "vegetable market seller fresh greens vegetables stall", 2.0, 0.50),
+    (30802352, "vegetable market seller fresh vegetables street stall", 2.0, 0.50),
 ]
 # Arabic topic -> English Pexels search query (scene matching).
 TOPIC_QUERIES = [
@@ -96,6 +101,14 @@ def download_pexels(vid, dest):
             return dest
         except Exception as e:
             last = e
+    # Newer Pexels clips have no guessable CDN filename; the official
+    # free-download endpoint serves the file directly.
+    try:
+        print("pexels download endpoint", vid, flush=True)
+        _download(f"https://www.pexels.com/download/video/{vid}/", dest)
+        return dest
+    except Exception as e:
+        last = e
     raise RuntimeError(f"pexels {vid} download failed: {last}")
 
 def scene_query(scene, idea, text):
@@ -278,8 +291,13 @@ def make_subs(title, texts, starts, voice_durs, work, total=0):
             "Style: Title,Noto Sans Arabic,86,&H00FFFFFF,&H00FFFFFF,&H00101010,&H90000000,-1,0,0,0,100,100,0,0,3,16,0,8,36,36,96,1\n"
             "Style: End,Noto Sans Arabic,64,&H00FFFFFF,&H00FFFFFF,&H00101010,&H90000000,-1,0,0,0,100,100,0,0,3,16,0,5,36,36,0,1\n\n"
             "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n")
-    lines = [head,
-             f"Dialogue: 1,{fmt_ass(0.12)},{fmt_ass(2.9)},Title,,0,0,0,,{{\\fad(200,350)\\fscx112\\fscy112\\t(0,350,\\fscx100\\fscy100)}}{title}\n"]
+    # No duplicate title card when the title is the first spoken line
+    # (it overlapped the subtitle and looked broken).
+    norm = lambda s: "".join(ch for ch in str(s) if ch.isalnum())
+    show_title = bool(title) and norm(title) not in norm(texts[0] if texts else "")
+    lines = [head]
+    if show_title:
+        lines.append(f"Dialogue: 1,{fmt_ass(0.12)},{fmt_ass(2.9)},Title,,0,0,0,,{{\\fad(200,350)\\fscx112\\fscy112\\t(0,350,\\fscx100\\fscy100)}}{title}\n")
     for i, text in enumerate(texts):
         words = text.split()
         # Phrase chunks of 4-6 words, timed by word share: reads like pro captions.
@@ -300,9 +318,13 @@ def make_subs(title, texts, starts, voice_durs, work, total=0):
             b = start + span * done / total_words - 0.03
             lines.append(f"Dialogue: 0,{fmt_ass(a)},{fmt_ass(b)},Default,,0,0,0,,"
                          f"{{\\fad(90,90)\\fscx106\\fscy106\\t(0,140,\\fscx100\\fscy100)}}{' '.join(chunk)}\n")
-    if total > 4:
-        lines.append(f"Dialogue: 1,{fmt_ass(total-2.2)},{fmt_ass(total-0.15)},End,,0,0,0,,"
-                     f"{{\\fad(300,300)}}ZAFI | زافي\\Nتابعنا للمزيد\n")
+    if total > 6:
+        # End card only in the final beat, never over the last subtitle.
+        last_sub_end = (starts[-1] + 0.3 + voice_durs[-1] + 0.2) if starts else 0
+        end_start = max(total - 1.3, last_sub_end + 0.05)
+        if end_start < total - 0.4:
+            lines.append(f"Dialogue: 1,{fmt_ass(end_start)},{fmt_ass(total-0.1)},End,,0,0,0,,"
+                         f"{{\\fad(250,250)}}ZAFI | زافي\\Nتابعنا للمزيد\n")
     path = f"{work}/subtitles.ass"
     open(path, "w", encoding="utf-8").write("".join(lines))
     return path
@@ -331,6 +353,41 @@ def fetch_ai_image(prompt, dst, seed):
         raise RuntimeError(f"AI image invalid ({len(data)} bytes)")
     open(dst, "wb").write(data)
     return True
+
+def quality_gate(out, total, starts):
+    """Refuse to deliver a broken MP4: exact 720x1280, duration close to
+    plan, audible voice (not silence), and non-black scene frames."""
+    probe = subprocess.check_output(
+        ["ffprobe", "-v", "error", "-select_streams", "v:0",
+         "-show_entries", "stream=width,height", "-of", "csv=p=0", out],
+        text=True).strip()
+    if probe != "720,1280":
+        raise SystemExit(f"quality gate: bad dimensions {probe}")
+    d = dur(out)
+    if abs(d - total) > 0.8:
+        raise SystemExit(f"quality gate: duration {d:.2f} vs planned {total:.2f}")
+    vol = subprocess.run(
+        ["ffmpeg", "-i", out, "-af", "volumedetect", "-f", "null", "-"],
+        capture_output=True, text=True).stderr
+    mean = [ln for ln in vol.splitlines() if "mean_volume" in ln]
+    if mean:
+        db = float(mean[0].split("mean_volume:")[1].split("dB")[0])
+        print("quality gate mean_volume", db, "dB")
+        if db < -35:
+            raise SystemExit("quality gate: audio too quiet/silent")
+    for i, s in enumerate(starts):
+        t = max(0.2, min(total - 0.3, s + 0.8))
+        stats = subprocess.run(
+            ["ffmpeg", "-v", "info", "-ss", f"{t:.2f}", "-i", out,
+             "-frames:v", "1", "-vf", "signalstats,metadata=print:key=lavfi.signalstats.YAVG",
+             "-f", "null", "-"], capture_output=True, text=True).stderr
+        yavg = [ln for ln in stats.splitlines() if "YAVG=" in ln]
+        if yavg:
+            y = float(yavg[-1].split("YAVG=")[1])
+            print(f"quality gate scene {i+1} frame YAVG {y:.1f}")
+            if y < 12:
+                raise SystemExit(f"quality gate: scene {i+1} frame is black")
+    print("quality gate PASS", out)
 
 def main():
     pkg_path, out = sys.argv[1], sys.argv[2]
@@ -426,11 +483,19 @@ def main():
         if not got:
             matched = [c for c in PEXELS_CLIPS
                        if any(w in c[1] for w in query.split() if len(w) > 3)]
+            # Quality gate: a specific topic must never fall back to
+            # random unrelated footage (the vegetable video showed
+            # coding screens). Fail honestly instead of sending garbage;
+            # only the generic default query may use the whole library.
+            if not matched and query != "person using smartphone working":
+                raise SystemExit(
+                    f"quality gate: no curated Pexels clip matches '{query}'; "
+                    "refusing random scenes (link PEXELS_API_KEY or use AI scenes)")
             pool = matched or PEXELS_CLIPS
             last = None
-            for k in range(len(PEXELS_CLIPS)):
-                cand = pool[(seed + i + k) % len(pool)] if k < len(pool) else PEXELS_CLIPS[(seed + i + k) % len(PEXELS_CLIPS)]
-                if cand[0] in used_vids:
+            for k in range(len(pool) * 2):
+                cand = pool[(seed + i + k) % len(pool)]
+                if cand[0] in used_vids and k < len(pool):
                     continue
                 vid, topic, ss, cx = cand
                 clip = f"{work}/pexels-{vid}.mp4"
@@ -494,6 +559,7 @@ def main():
          "-metadata", f"title={title} — ZAFI",
          "-metadata", "comment=Real video clips: Pexels (pexels.com/license). Music generated locally.",
          out])
+    quality_gate(out, total, starts)
     print("DONE", out, round(total, 2), "s", os.path.getsize(out), "bytes")
 
 if __name__ == "__main__":
