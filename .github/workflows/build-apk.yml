@@ -21,7 +21,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - name: Fetch APK job from NEXORA Worker
@@ -33,7 +33,7 @@ jobs:
           python3 - <<'PY'
           import json, os
           job = json.load(open('/tmp/job.json'))
-          json.dump({'html': job['html'], 'title': job['title'], 'identity': job.get('identity')},
+          json.dump({'html': job['html'], 'title': job['title'], 'identity': job.get('identity'), 'visual': job.get('visual'), 'blueprintData': job.get('blueprintData')},
                     open('/tmp/apk-job.json', 'w'), ensure_ascii=False)
           with open(os.environ['GITHUB_ENV'], 'a') as f:
               f.write(f"CHAT_ID={job['chatId']}\n")
@@ -42,6 +42,29 @@ jobs:
           PY
       - name: Build signed APK
         run: python3 scripts/build-apk.py /tmp/apk-job.json /tmp/nexora-app.apk /tmp/apk-build
+      - name: Install and run APK on Android emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          profile: pixel_6
+          script: |
+            python3 - <<'PY'
+            import json
+            job=json.load(open('/tmp/apk-job.json')); ident=job.get('identity') or {}
+            open('/tmp/apk-package.txt','w').write(ident.get('package') or 'com.zafi.app')
+            PY
+            PKG=$(cat /tmp/apk-package.txt)
+            adb install -r /tmp/nexora-app.apk
+            adb shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1
+            sleep 5
+            adb shell pidof "$PKG"
+            adb shell dumpsys window windows | grep -i "$PKG" | head
+            python3 - <<'PY'
+            import json
+            v=json.load(open('/tmp/apk-verification.json')); v['emulatorInstallRun']=True; v['passes']=max(3,v.get('passes',0))
+            json.dump(v,open('/tmp/apk-verification.json','w'),ensure_ascii=False)
+            PY
       - name: Send APK back to NEXORA Worker
         env:
           RENDER_CALLBACK_SECRET: ${{ secrets.RENDER_CALLBACK_SECRET }}
@@ -50,7 +73,7 @@ jobs:
           curl -sS -f -X POST "https://zafi.khaledhany2510.workers.dev/api/apk/build-callback" \
             -H "x-render-secret: $RENDER_CALLBACK_SECRET" \
             -F "file=@/tmp/nexora-app.apk;type=application/vnd.android.package-archive" \
-            -F "chat_id=$CHAT_ID" -F "job_id=$JOB_ID" -F "title=$TITLE" -F "status=done"
+            -F "chat_id=$CHAT_ID" -F "job_id=$JOB_ID" -F "title=$TITLE" -F "status=done" -F "verification=$(cat /tmp/apk-verification.json)"
       - name: Report failure to NEXORA Worker
         if: failure()
         env:

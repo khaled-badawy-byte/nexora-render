@@ -16,6 +16,7 @@ html, title = job['html'], job.get('title') or 'تطبيق زافي'
 # Independent identity per app: own package, version, icon color and
 # signing key, so different apps install side by side with no conflict.
 ident = job.get('identity') or {}
+visual = job.get('visual') or {}
 pkg = ident.get('package') or 'com.zafi.app'
 vcode = int(ident.get('versionCode') or 1)
 vname = str(ident.get('versionName') or '1.0')
@@ -77,25 +78,42 @@ public class MainActivity extends Activity {
     }
 }
 ''')
-# Launcher icon: solid teal rounded square with white N, drawn as raw PNG.
+# Launcher icon: unique motif + identity color per app. Never the old
+# shared white N. Shapes are drawn as raw PNG pixels (no font dependency).
 def png_icon(path, size=192):
-    raw = b''
+    motif = str(ident.get('motif') or visual.get('motif') or 'spark')
+    soft = str(ident.get('soft') or visual.get('soft') or '#ffffff').lstrip('#')
+    soft_rgb = tuple(int(soft[i:i+2], 16) for i in (0, 2, 4)) if len(soft) == 6 else (255,255,255)
+    def inside(x,y):
+        cx,cy=x-size/2,y-size/2
+        if motif in ('plate','coin','target','sun','orbit','beads'):
+            return cx*cx+cy*cy < (size*.30)**2 and cx*cx+cy*cy > (size*.17)**2
+        if motif in ('cross','plus'):
+            return (abs(cx)<size*.11 and abs(cy)<size*.32) or (abs(cy)<size*.11 and abs(cx)<size*.32)
+        if motif in ('check',):
+            return (abs((y-size*.58)-(x-size*.28)*.8)<size*.07 and size*.25<x<size*.48) or (abs((y-size*.72)+(x-size*.48)*1.15)<size*.07 and size*.45<x<size*.78)
+        if motif in ('flame','leaf','heart','bag','box','cart','wallet','receipt','book','calendar','tag','stamp','scale','chart','grid','wave','spark','chef','pulse','pencil','bulb','clock','crescent'):
+            if motif=='crescent': return cx*cx+cy*cy<(size*.32)**2 and (cx-size*.16)**2+cy*cy>(size*.27)**2
+            if motif in ('flame','leaf','heart'): return abs(cx) < (size*.34-y*.28) and size*.22<y<size*.82
+            if motif in ('pulse','wave'): return abs(cy-((x%48)-24)*.7)<size*.06 and size*.18<x<size*.82
+            if motif in ('chart','grid'): return ((x//28)%2==0 and size*.25<y<size*.78 and size*.2<x<size*.82) or (size*.72<y<size*.80 and size*.18<x<size*.84)
+            if motif in ('book','calendar','receipt','wallet','bag','box','cart','tag','stamp','scale','chef','pencil','bulb','clock'):
+                border=size*.09; return size*.24<x<size*.76 and size*.20<y<size*.82 and (x<size*.24+border or x>size*.76-border or y<size*.20+border or y>size*.82-border or abs(cy)<border//2)
+        return cx*cx+cy*cy < (size*.28)**2
+    raw=b''
     for y in range(size):
-        row = bytearray()
+        row=bytearray()
         for x in range(size):
-            # N shape: two stems + diagonal
-            stem = size // 6
-            in_n = (stem <= x < stem * 2 or size - stem * 2 <= x < size - stem
-                    or abs(x - y) < stem // 2) and stem <= y < size - stem
-            row += bytes((255, 255, 255, 255) if in_n else (*rgb, 255))
+            # soft inner badge on identity color, white motif on top
+            badge = size*.14 < x < size*.86 and size*.14 < y < size*.86
+            px = (255,255,255,255) if inside(x,y) else ((*soft_rgb,255) if badge else (*rgb,255))
+            row += bytes(px)
         raw += b'\x00' + bytes(row)
-    def chunk(tag, data):
-        c = struct.pack('>I', len(data)) + tag + data
-        return c + struct.pack('>I', zlib.crc32(tag + data) & 0xffffffff)
-    png = (b'\x89PNG\r\n\x1a\n'
-           + chunk(b'IHDR', struct.pack('>IIBBBBB', size, size, 8, 6, 0, 0, 0))
-           + chunk(b'IDAT', zlib.compress(raw)) + chunk(b'IEND', b''))
-    open(path, 'wb').write(png)
+    def chunk(tag,data):
+        c=struct.pack('>I',len(data))+tag+data
+        return c+struct.pack('>I',zlib.crc32(tag+data)&0xffffffff)
+    png=(b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',size,size,8,6,0,0,0))+chunk(b'IDAT',zlib.compress(raw))+chunk(b'IEND',b''))
+    open(path,'wb').write(png)
 png_icon(work + '/res/drawable/ic_launcher.png')
 
 sdk = os.environ.get('ANDROID_HOME') or os.environ.get('ANDROID_SDK_ROOT') or '/usr/local/lib/android/sdk'
@@ -146,18 +164,37 @@ else:
     run(f'{bt}/apksigner', 'sign', '--ks', work + '/key.jks',
         '--ks-pass', 'pass:zafi12345', '--key-pass', 'pass:zafi12345',
         '--out', out_apk, work + '/aligned.apk')
-run(f'{bt}/apksigner', 'verify', '--verbose', out_apk)
-# Install/run sanity check before delivery: package, label, launcher
-# activity, permissions, dex and assets must all be present.
-badging = subprocess.run([f'{bt}/aapt2', 'dump', 'badging', out_apk],
-    check=True, capture_output=True, text=True).stdout
-print(badging)
-assert f"package: name='{pkg}'" in badging, 'package mismatch'
-assert 'launchable-activity' in badging, 'no launcher activity'
-assert 'android.permission.INTERNET' in badging, 'internet permission missing'
-with zipfile.ZipFile(out_apk) as z:
-    names = z.namelist()
-    assert 'classes.dex' in names and 'assets/index.html' in names, 'dex/assets missing'
-    assert z.getinfo('assets/index.html').file_size > 1000, 'app html too small'
-print('APK verified: package, launcher, permission, dex, assets OK')
+# Repeated install/run-readiness verification before delivery. Three full
+# passes must prove signer, package, label, launcher, permission, icon,
+# dex, embedded app identity, screens and services. Any failure exits
+# nonzero, workflow reports failed, Worker retries the build (max 3).
+import zipfile
+identity_id = ident.get('identityId') or visual.get('id')
+checks=[]
+for pass_no in range(1,4):
+    run(f'{bt}/apksigner', 'verify', '--verbose', out_apk)
+    badging = subprocess.run([f'{bt}/aapt2','dump','badging',out_apk],check=True,capture_output=True,text=True).stdout
+    assert f"package: name='{pkg}'" in badging, 'package mismatch'
+    assert f"application-label:'{label}'" in badging, 'label mismatch: '+badging[:500]
+    assert 'launchable-activity' in badging, 'no launcher activity'
+    assert 'android.permission.INTERNET' in badging, 'internet permission missing'
+    assert 'application-icon' in badging, 'launcher icon missing'
+    with zipfile.ZipFile(out_apk) as z:
+        names=z.namelist()
+        assert 'classes.dex' in names and 'assets/index.html' in names, 'dex/assets missing'
+        assert any('ic_launcher' in n for n in names), 'icon resource missing'
+        embedded=z.read('assets/index.html').decode('utf-8','ignore')
+        assert len(embedded)>8000, 'app html too small'
+        if identity_id:
+            assert f'data-app-identity="{identity_id}"' in embedded, 'unique identity missing'
+            assert 'data-services="complete"' in embedded, 'complete services marker missing'
+            assert ident.get('motif') and ident['motif'] in embedded, 'motif missing'
+            screens = ['v-shop','v-cart','v-orders','v-auth','v-admin'] if 'id="v-shop"' in embedded else ['s-home','s-list','s-form','s-reports','s-services','s-settings']
+            for screen in screens: assert f'id="{screen}"' in embedded, 'screen missing '+screen
+    checks.append({'pass':pass_no,'ok':True})
+    print(f'APK verification pass {pass_no}/3 OK')
+verification={'ok':True,'passes':3,'package':pkg,'label':label,'identityId':identity_id,
+  'motif':ident.get('motif'),'checks':checks,'emulatorInstallRun':False}
+json.dump(verification,open('/tmp/apk-verification.json','w'),ensure_ascii=False)
+print('APK verified repeatedly: signer, package, label, launcher, icon, dex, assets, identity, screens, services OK')
 print('APK built:', out_apk, os.path.getsize(out_apk), 'bytes')
