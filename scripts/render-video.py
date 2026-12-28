@@ -73,8 +73,9 @@ XFADE = 0.55
 # natural speed — no atempo speedup (it thinned the voice) — then a
 # broadcast chain: highpass, presence EQ, gentle compression, loudnorm.
 ATEMPO = 1.0
-# v3: matched to Muse reference (calm, warm, mean -20.6dB): gentler
-# presence, softer compression, quieter loudnorm, no loud broadcast push.
+# v4: measured against the Muse reference (integrated -21 LUFS,
+# LRA 1.6, one 0.41s breath): tighter loudness range and a quieter
+# target so Azvira sits at the same calm level, not broadcast-loud.
 VOICE_CHAIN = ("afftdn=nf=-28,highpass=f=60,equalizer=f=160:width_type=o:width=1:g=2.2,"
                "equalizer=f=420:width_type=o:width=1.4:g=-0.8,"
                "equalizer=f=3000:width_type=o:width=1:g=1.2,"
@@ -82,7 +83,7 @@ VOICE_CHAIN = ("afftdn=nf=-28,highpass=f=60,equalizer=f=160:width_type=o:width=1
                "equalizer=f=8200:width_type=o:width=1.2:g=-2.0,"
                "deesser=i=0.3:m=0.5:f=0.5,speechnorm=e=3:r=0.0001:l=1,"
                "acompressor=threshold=-20dB:ratio=2.0:attack=10:release=280,"
-               "loudnorm=I=-16.5:TP=-1.5:LRA=9,volume=0.72,alimiter=limit=0.89")
+               "loudnorm=I=-18:TP=-1.8:LRA=5,volume=0.72,alimiter=limit=0.89")
 _LOCALE_VOICES = {
     "ar-EG": ["ar-EG-ShakirNeural", "ar-EG-SalmaNeural"],
     "ar-SA": ["ar-SA-HamedNeural", "ar-SA-ZariyahNeural"],
@@ -1591,7 +1592,7 @@ def _humanize_tts_text(text):
         out.append(w)
         since_pause += 1
         nxt = words[i + 1] if i + 1 < len(words) else ""
-        if (since_pause >= 5 and nxt in joiners
+        if (since_pause >= 6 and nxt in joiners
                 and not w.endswith(("،", ".", "؟", "!", ":"))):
             out[-1] = w + "،"
             since_pause = 0
@@ -1648,20 +1649,21 @@ async def _tts_segment(text, out, voice, scene_i, seg_i):
     drift = (-1, 0, 1, 0)[(scene_i + seg_i) % 4]
     tail = text.strip()
     # Emotion-aware human prosody: tone follows meaning, words untouched.
-    # v3 Muse-matched: calm base -7% rate, -2Hz pitch, soft volume;
-    # emotion moves only a little around that calm centre.
+    # v4 Muse-matched: natural pace (-5%), near-neutral pitch, no volume
+    # push; emotion is a small colour around that calm centre, the way a
+    # person speaking quietly to one listener actually sounds.
     if tail.endswith(("؟", "?")):
-        kwargs.update(rate=f"{-6 + drift:+d}%", pitch="+1Hz", volume="+2%")
+        kwargs.update(rate=f"{-5 + drift:+d}%", pitch="+1Hz", volume="+0%")
     elif tail.endswith("!") or any(w in text for w in ("مبروك", "رائع", "جميل", "ممتاز", "يلا")):
-        kwargs.update(rate=f"{-4 + drift:+d}%", pitch="0Hz", volume="+4%")
+        kwargs.update(rate=f"{-3 + drift:+d}%", pitch="+1Hz", volume="+2%")
     elif any(w in text for w in ("حزين", "للأسف", "مشكلة", "خسارة", "تعب")):
-        kwargs.update(rate=f"{-10 + drift:+d}%", pitch="-4Hz", volume="-2%")
+        kwargs.update(rate=f"{-8 + drift:+d}%", pitch="-3Hz", volume="-2%")
     elif any(w in text for w in ("بسرعة", "دلوقتي", "حالا", "مهم", "انتبه")):
-        kwargs.update(rate=f"{-5 + drift:+d}%", pitch="-1Hz", volume="+4%")
+        kwargs.update(rate=f"{-4 + drift:+d}%", pitch="0Hz", volume="+2%")
     elif seg_i == 0:
-        kwargs.update(rate=f"{-8 + drift:+d}%", pitch="-2Hz", volume="+2%")
+        kwargs.update(rate=f"{-6 + drift:+d}%", pitch="-1Hz", volume="+0%")
     else:
-        kwargs.update(rate=f"{-7 + drift:+d}%", pitch=f"{-2 + drift:+d}Hz", volume="+2%")
+        kwargs.update(rate=f"{-5 + drift:+d}%", pitch=f"{-1 + drift:+d}Hz", volume="+0%")
     kwargs["boundary"] = "WordBoundary"
     timings = []
     with open(out, "wb") as fh:
@@ -1693,10 +1695,15 @@ async def tts_one(text, out, voice, scene_i=0):
         for i, seg in enumerate(segs):
             raw = f"{work}/seg{i}.mp3"; wav = f"{work}/seg{i}.wav"
             seg_timings = await _tts_segment(seg, raw, voice, scene_i, i)
-            pause = 0.55 if seg.strip().endswith(('؟', '?')) else 0.45 if seg.strip().endswith('!') else 0.38
-            if i == len(segs) - 1: pause = 0.05
+            # v4: trim each segment's own edge silence first, then add ONE
+            # human breath (Muse reference pause = 0.41s). v3 stacked pad
+            # on top of TTS silence and left 1.5s holes between sentences.
+            pause = 0.42 if seg.strip().endswith(('؟', '?')) else 0.38 if seg.strip().endswith('!') else 0.34
+            if i == len(segs) - 1: pause = 0.04
+            trim = ("silenceremove=start_periods=1:start_threshold=-45dB:start_silence=0.04,"
+                    "areverse,silenceremove=start_periods=1:start_threshold=-45dB:start_silence=0.04,areverse")
             run(["ffmpeg", "-v", "error", "-y", "-i", raw, "-af",
-                 f"apad=pad_dur={pause}", "-ar", "48000",
+                 f"{trim},apad=pad_dur={pause}", "-ar", "48000",
                  "-c:a", "pcm_s16le", wav])
             for t in seg_timings:
                 timings.append({**t, "offset": t["offset"] + offset})
