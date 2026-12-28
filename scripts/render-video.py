@@ -860,7 +860,7 @@ def _draw_sky(c, t, ground_y=1080, ground=(86, 160, 90)):
 
 
 def _draw_hand(c, hx, hy, t, skin=(242, 194, 155), side=-1, scale=1.0,
-               pointing=False, wave=0.0):
+               pointing=False, wave=0.0, pose='open'):
     """Anatomically correct hand: palm + FOUR fingers + thumb = 5 digits,
     each with knuckle shading and a nail, lengths like a real hand
     (middle longest, pinky shortest, thumb angled out from the palm)."""
@@ -875,9 +875,16 @@ def _draw_hand(c, hx, hy, t, skin=(242, 194, 155), side=-1, scale=1.0,
     lengths = (34, 42, 38, 27)          # index, middle, ring, pinky
     for k, ln in enumerate(lengths):
         fx = hx + side * (-16 + k * 11) * sc
-        sway = (6 * math.sin(t * 5.2 + k * 0.7) * wave)
+        sway = (3 * math.sin(t * 2.1 + k * 0.7) * wave)
         tip_x = fx + side * (-6 + k * 4) * sc + sway
         tip_y = hy - (24 + ln) * sc
+        if pose == 'relaxed':           # fingers hang naturally, close together
+            tip_x = fx + side * (-3 + k * 2) * sc + sway * 0.4
+            tip_y = hy + (18 + ln * 0.72) * sc
+        elif pose == 'count' and k >= 2:  # two fingers up, rest folded
+            tip_x, tip_y = fx + side * 4 * sc, hy - 30 * sc
+        elif pose == 'thumb' and k > 0:
+            tip_x, tip_y = fx + side * 5 * sc, hy - 28 * sc
         if pointing and k == 0:         # index extended toward target
             tip_x, tip_y = fx + side * 34 * sc, hy - 44 * sc
         elif pointing:                  # other fingers curled, still visible
@@ -892,6 +899,10 @@ def _draw_hand(c, hx, hy, t, skin=(242, 194, 155), side=-1, scale=1.0,
     tx, ty = hx + side * 24 * sc, hy + 2 * sc
     tip_x = hx + side * 46 * sc
     tip_y = hy - (16 if pointing else 26) * sc
+    if pose == 'relaxed':
+        tip_x, tip_y = hx + side * 34 * sc, hy + 28 * sc
+    elif pose == 'thumb':
+        tip_x, tip_y = hx + side * 18 * sc, hy - 52 * sc
     c.line(tx, ty, tip_x, tip_y, 12 * sc, skin)
     c.ellipse(tip_x, tip_y, 6 * sc, 7 * sc, skin)
     c.ellipse(tip_x, tip_y - 2 * sc, 3.4 * sc, 4 * sc, (250, 226, 214))
@@ -959,7 +970,166 @@ def _draw_face(c, cx, cy, t, skin=(242, 194, 155), talking=True, scale=1.0):
     c.arc(cx, cy + (38 + 4 * smile) * s, (30 + 5 * smile) * s, 20 * s,
           math.pi * 0.18, math.pi * 0.82, 5 * s, (146, 58, 62))
 
+# --- Ten selectable characters (Khaled 2026-12-28) ----------------------
+# Completely new cast. Hands rest naturally most of the time and only
+# gesture briefly on speech beats, cycling explain/open/count/point/
+# thumb/rest so the same waving pose never loops.
+CHARACTERS = {
+    "layla":   dict(name="Layla", gender="f", skin=(242,194,155), hair=(58,38,30), style="long", outfit=(16,132,140), accent=(255,190,66)),
+    "omar":    dict(name="Omar", gender="m", skin=(232,178,138), hair=(34,28,26), style="short", outfit=(44,92,168), accent=(255,255,255)),
+    "nour":    dict(name="Nour", gender="f", skin=(246,204,168), hair=(214,120,150), style="hijab", outfit=(150,62,120), accent=(255,226,190)),
+    "karim":   dict(name="Karim", gender="m", skin=(226,168,124), hair=(40,32,28), style="beard", outfit=(38,52,92), accent=(190,220,255), glasses=True),
+    "salma":   dict(name="Salma", gender="f", skin=(214,150,108), hair=(46,30,24), style="curly", outfit=(232,104,84), accent=(255,240,210)),
+    "youssef": dict(name="Youssef", gender="m", skin=(238,186,146), hair=(30,26,24), style="cap", outfit=(54,150,96), accent=(255,214,84)),
+    "mariam":  dict(name="Mariam", gender="f", skin=(242,198,160), hair=(70,46,34), style="bun", outfit=(246,248,250), accent=(38,160,170), doctor=True),
+    "adam":    dict(name="Adam", gender="m", skin=(220,162,118), hair=(26,24,26), style="slick", outfit=(72,78,92), accent=(214,64,64)),
+    "hana":    dict(name="Hana", gender="f", skin=(246,206,172), hair=(116,72,168), style="bob", outfit=(96,64,150), accent=(255,190,220)),
+    "tarek":   dict(name="Tarek", gender="m", skin=(230,176,136), hair=(168,168,172), style="grey", outfit=(112,84,58), accent=(240,226,200), glasses=True),
+}
+_CHARACTER_ID = "layla"
+
+def _char():
+    return CHARACTERS.get(_CHARACTER_ID) or CHARACTERS["layla"]
+
+def _gesture(t, amp):
+    """Pose name + 0..1 envelope. Rest dominates; a short gesture lands
+    on a speech beat every ~3s, never the same pose twice in a row."""
+    cycle = ("rest", "explain", "rest", "open", "count", "rest",
+             "point", "explain", "thumb", "open")
+    slot = int(t // 3.0)
+    pose = cycle[slot % len(cycle)]
+    phase = (t % 3.0) / 3.0
+    env = math.sin(min(1.0, phase * 1.15) * math.pi) ** 1.4
+    if amp is not None and amp < 0.08:
+        env *= 0.25          # pauses: hands settle back down
+    return pose, env
+
+def _arm(c, cx, shoulder_y, bob, side, pose, env, ch, scale=1.0):
+    s = scale
+    sx, sy = cx + side * 86 * s, shoulder_y + bob
+    # Resting hand: down by the side, slightly forward.
+    rest = (cx + side * 168 * s, shoulder_y + 252 * s + bob)
+    targets = {
+        "rest": rest,
+        "explain": (cx + side * 196 * s, shoulder_y + 96 * s + bob),
+        "open": (cx + side * 214 * s, shoulder_y + 150 * s + bob),
+        "count": (cx + side * 178 * s, shoulder_y + 70 * s + bob),
+        "point": (cx + side * 226 * s, shoulder_y + 60 * s + bob),
+        "thumb": (cx + side * 188 * s, shoulder_y + 120 * s + bob),
+    }
+    tx, ty = targets.get(pose, rest)
+    hx = rest[0] + (tx - rest[0]) * env
+    hy = rest[1] + (ty - rest[1]) * env
+    ex = (sx + hx) / 2 + side * 34 * s
+    ey = (sy + hy) / 2 + 44 * s * (1 - env * 0.5)
+    c.line(sx, sy, ex, ey, 46 * s, ch["outfit"])
+    c.line(ex, ey, hx, hy, 33 * s, ch["skin"])
+    hand_pose = "relaxed" if env < 0.35 else (
+        "count" if pose == "count" else
+        "thumb" if pose == "thumb" else "open")
+    _draw_hand(c, hx, hy, 0, skin=ch["skin"], side=side, scale=0.94 * s,
+               pointing=(pose == "point" and env > 0.5), pose=hand_pose)
+    return hx, hy
+
+def _draw_character(c, t, with_phone=False, cx=None, head_y=None, scale=1.0):
+    ch = _char()
+    s = scale
+    amp = _speech_amp(t) or 0.0
+    bob = (5 * math.sin(t * 1.6) + 3 * amp * math.sin(t * 5.4)) * s
+    cx = (285 if with_phone else 360) if cx is None else cx
+    head_y = (470 + bob) if head_y is None else head_y + bob
+    shoulder_y = head_y + 188 * s
+    c.shadow(cx, head_y + 668 * s, 165 * s, 22 * s, 42)
+    pose, env = _gesture(t + list(CHARACTERS).index(_CHARACTER_ID) * 0.7, amp)
+    # Body: dress for women, jacket/shirt for men.
+    if ch["gender"] == "f":
+        c.polygon([(cx - 122*s, head_y + 650*s), (cx - 84*s, shoulder_y),
+                   (cx + 84*s, shoulder_y), (cx + 122*s, head_y + 650*s)],
+                  ch["outfit"])
+        c.rect(cx - 98*s, head_y + 410*s, 196*s, 24*s, ch["accent"])
+    else:
+        c.polygon([(cx - 108*s, head_y + 650*s), (cx - 92*s, shoulder_y),
+                   (cx + 92*s, shoulder_y), (cx + 108*s, head_y + 650*s)],
+                  ch["outfit"])
+        c.polygon([(cx - 34*s, shoulder_y), (cx + 34*s, shoulder_y),
+                   (cx, head_y + 430*s)], ch["accent"])
+        c.rect(cx - 100*s, head_y + 560*s, 200*s, 90*s,
+               tuple(max(0, v - 28) for v in ch["outfit"]))
+    if ch.get("doctor"):
+        c.arc(cx, shoulder_y + 60*s, 62*s, 92*s, math.pi*0.08, math.pi*0.92,
+              9*s, (52,62,78))
+        c.ellipse(cx + 58*s, shoulder_y + 150*s, 20*s, 20*s, (180,196,208))
+        c.rect(cx - 14*s, shoulder_y + 180*s, 28*s, 84*s, (226,64,84))
+        c.rect(cx - 42*s, shoulder_y + 208*s, 84*s, 28*s, (226,64,84))
+    # Arms: one gestures, the other rests (alternates by cycle slot).
+    active = -1 if int(t // 3.0) % 2 == 0 else 1
+    for side in (-1, 1):
+        if with_phone and side == 1:
+            continue
+        if side == active and pose != "rest":
+            _arm(c, cx, shoulder_y, bob, side, pose, env, ch, s)
+        elif pose == "open":
+            _arm(c, cx, shoulder_y, bob, side, pose, env * 0.85, ch, s)
+        else:
+            _arm(c, cx, shoulder_y, bob, side, "rest", 0.0, ch, s)
+    c.ellipse(cx, shoulder_y + 6*s, 92*s, 34*s, ch["outfit"])  # collar
+    # Neck + head + hair by style.
+    c.rect(cx - 25*s, head_y + 76*s, 50*s, 124*s,
+           tuple(max(0, v - 14) for v in ch["skin"]))
+    style = ch["style"]
+    if style in ("long", "curly", "bob", "hijab"):
+        c.ellipse(cx, head_y - 4*s, 124*s, 140*s, ch["hair"])
+        drop = {"long": 210, "curly": 150, "bob": 96, "hijab": 190}[style]
+        c.ellipse(cx - 106*s, head_y + drop*0.45*s, 36*s, drop*0.62*s, ch["hair"])
+        c.ellipse(cx + 106*s, head_y + drop*0.45*s, 36*s, drop*0.62*s, ch["hair"])
+        if style == "curly":
+            for k in range(14):
+                a = math.pi * (0.05 + k * 0.145)
+                c.ellipse(cx + 112*s*math.cos(a + math.pi),
+                          head_y - 104*s*math.sin(a) + 34*s, 30*s, 30*s, ch["hair"])
+    c.ellipse(cx, head_y + 8*s, 98*s, 112*s, ch["skin"])
+    if style == "hijab":
+        c.polygon([(cx - 100*s, head_y - 18*s), (cx - 54*s, head_y - 104*s),
+                   (cx + 56*s, head_y - 106*s), (cx + 100*s, head_y - 26*s),
+                   (cx + 72*s, head_y + 2*s), (cx, head_y - 50*s),
+                   (cx - 72*s, head_y + 2*s)], ch["hair"])
+        c.ellipse(cx + 88*s, head_y - 82*s, 26*s, 22*s, ch["accent"])
+    elif style == "cap":
+        c.ellipse(cx, head_y - 72*s, 104*s, 62*s, (36,110,76))
+        c.ellipse(cx + 92*s, head_y - 52*s, 76*s, 20*s, (28,92,62))
+        c.ellipse(cx, head_y - 128*s, 20*s, 14*s, ch["accent"])
+    elif style in ("short", "slick", "grey", "beard", "bun"):
+        c.polygon([(cx - 98*s, head_y - 30*s), (cx - 62*s, head_y - 102*s),
+                   (cx + 34*s, head_y - 116*s), (cx + 98*s, head_y - 58*s),
+                   (cx + 84*s, head_y - 4*s), (cx + 24*s, head_y - 58*s),
+                   (cx - 48*s, head_y - 54*s), (cx - 86*s, head_y + 4*s)],
+                  ch["hair"])
+        if style == "bun":
+            c.ellipse(cx, head_y - 122*s, 48*s, 40*s, ch["hair"])
+        if style == "beard":
+            c.ellipse(cx, head_y + 82*s, 78*s, 58*s, ch["hair"])
+            c.ellipse(cx, head_y + 54*s, 62*s, 44*s, ch["skin"])
+    else:
+        c.polygon([(cx - 100*s, head_y - 34*s), (cx - 60*s, head_y - 104*s),
+                   (cx + 30*s, head_y - 118*s), (cx + 100*s, head_y - 60*s),
+                   (cx + 84*s, head_y - 6*s), (cx + 28*s, head_y - 62*s),
+                   (cx - 46*s, head_y - 58*s), (cx - 88*s, head_y + 6*s)],
+                  ch["hair"])
+    if ch.get("glasses"):
+        for side in (-1, 1):
+            c.arc(cx + side*40*s, head_y - 4*s, 30*s, 26*s, 0, math.pi*2,
+                  6*s, (40,44,54))
+        c.line(cx - 12*s, head_y - 8*s, cx + 12*s, head_y - 8*s, 6*s, (40,44,54))
+    _draw_face(c, cx, head_y + 6*s, t, skin=ch["skin"], scale=s)
+    if with_phone:
+        _draw_phone(c, t)
+        # Holding arm: relaxed grip at the phone edge, no pointing loop.
+        _arm(c, cx, shoulder_y, bob, 1, "explain", 0.55, ch, s)
+
 def _draw_presenter(c, t, with_phone=True):
+    return _draw_character(c, t, with_phone=with_phone)
+
+def _draw_presenter_old(c, t, with_phone=True):
     amp = _speech_amp(t) or 0.0
     bob = 7 * math.sin(t * 2.1) + 5 * amp * math.sin(t * 7.0)
     c.shadow(330 if with_phone else 360, 1138, 165, 22, 42)
@@ -1076,38 +1246,15 @@ def _draw_market(c, t):
     c.rect(196 + sway, 464, 328, 12, (214, 64, 64))
     bob = 6 * math.sin(t * 2.0)
     cx, head_y = 300, 618 + bob
-    # Seller body behind the counter.
-    c.polygon([(cx - 128, 930), (cx - 92, 742 + bob), (cx + 92, 742 + bob),
-               (cx + 128, 930)], (150, 62, 120))
-    c.polygon([(cx - 92, 742 + bob), (cx + 92, 742 + bob), (cx + 108, 880),
-               (cx - 108, 880)], (172, 78, 140))
-    # Arm holding a tomato up, other arm gesturing at the crates.
-    hand_up = (cx + 196, 612 + bob + 10 * math.sin(t * 2.6))
-    c.line(cx + 92, 772 + bob, cx + 168, 700 + bob, 44, (150, 62, 120))
-    c.line(cx + 168, 700 + bob, hand_up[0], hand_up[1] + 26, 32, (238, 186, 146))
-    c.ellipse(hand_up[0], hand_up[1] + 18, 25, 26, (238, 186, 146))
-    c.ellipse(hand_up[0], hand_up[1] - 22, 40, 36, (226, 48, 42))
-    c.ellipse(hand_up[0] - 13, hand_up[1] - 36, 12, 9, (255, 130, 110))
-    c.polygon([(hand_up[0] - 16, hand_up[1] - 54), (hand_up[0] + 16, hand_up[1] - 54),
-               (hand_up[0], hand_up[1] - 38)], (52, 150, 70))
-    hand_out = (cx - 210 + 14 * math.sin(t * 3.1), 828 + bob)
-    c.line(cx - 92, 772 + bob, cx - 176, 820 + bob, 44, (150, 62, 120))
-    c.line(cx - 176, 820 + bob, hand_out[0], hand_out[1], 32, (238, 186, 146))
-    _draw_hand(c, hand_out[0], hand_out[1], t, skin=(238, 186, 146), side=-1, scale=0.9, wave=0.6)
-    # Headscarf + face.
-    c.rect(cx - 24, head_y + 74, 48, 54, (228, 172, 132))
-    c.ellipse(cx, head_y, 118, 130, (238, 140, 44))
-    c.ellipse(cx, head_y + 12, 94, 106, (238, 186, 146))
-    c.polygon([(cx - 96, head_y - 22), (cx - 52, head_y - 102),
-               (cx + 56, head_y - 104), (cx + 96, head_y - 30),
-               (cx + 70, head_y - 2), (cx, head_y - 52),
-               (cx - 70, head_y - 2)], (238, 140, 44))
-    c.ellipse(cx + 88, head_y - 84, 30, 26, (214, 64, 64))
-    for k in range(7):
-        a = math.pi * (0.08 + k * 0.14)
-        c.ellipse(cx + 108 * math.cos(a + math.pi), head_y - 66 * math.sin(a) - 30,
-                  7, 7, (255, 226, 120))
-    _draw_face(c, cx, head_y + 8, t, skin=(238, 186, 146))
+    _draw_character(c, t, cx=cx, head_y=head_y, scale=0.86)
+    # One relaxed hand presents the tomatoes, briefly, not a loop.
+    pose, env = _gesture(t, _speech_amp(t) or 0.0)
+    if env > 0.45:
+        hx, hy = cx + 196, 612 + bob
+        c.ellipse(hx, hy - 22, 40, 36, (226, 48, 42))
+        c.ellipse(hx - 13, hy - 36, 12, 9, (255, 130, 110))
+        c.polygon([(hx - 16, hy - 54), (hx + 16, hy - 54), (hx, hy - 38)],
+                  (52, 150, 70))
     # Counter with crates of tomatoes, greens and onions.
     c.rect(36, 902, 648, 34, (146, 100, 62))
     c.rect(52, 936, 616, 150, (120, 82, 52))
@@ -1923,6 +2070,9 @@ def main():
                 f.write(chunk)
         print("user voice downloaded", os.path.getsize(user_audio), "bytes")
     scene_mode = pkg.get("sceneMode") or "animated"
+    global _CHARACTER_ID
+    _CHARACTER_ID = pkg.get("characterId") if pkg.get("characterId") in CHARACTERS else "layla"
+    print("character", _CHARACTER_ID)
     if scene_mode not in ("animated", "real", "ai"):
         scene_mode = "animated"
     print("voiceMode", voice_mode, "sceneMode", scene_mode)
@@ -2157,9 +2307,35 @@ def main():
     write_source_sidecar(work, out, source_records)
     print("DONE", out, round(total, 2), "s", os.path.getsize(out), "bytes")
 
+def render_character_sheet(dest):
+    """Contact sheet of all 10 characters (5x2), names burned by ffmpeg."""
+    global _CHARACTER_ID, _SPEECH
+    _SPEECH = []
+    frames = []
+    for cid in CHARACTERS:
+        _CHARACTER_ID = cid
+        canvas = _Canvas((186, 228, 246), (250, 240, 222))
+        canvas.frame()
+        _draw_sky(canvas, 1.2, ground_y=1080, ground=(214, 196, 160))
+        _draw_character(canvas, 4.2)   # explain gesture, hands natural
+        frames.append(bytes(canvas.buf))
+    w, h = 960, 1706
+    vf = "scale=432:768,tile=5x2:nb_frames=10:padding=12:margin=12:color=white"
+    proc = subprocess.Popen(["ffmpeg","-v","error","-y","-f","rawvideo",
+        "-pix_fmt","rgb24","-s",f"{w}x{h}","-r","1","-i","-","-vf",vf,
+        "-frames:v","1",dest], stdin=subprocess.PIPE, stderr=subprocess.PIPE)
+    for f in frames: proc.stdin.write(f)
+    proc.stdin.close(); err = proc.stderr.read().decode("utf-8","replace")
+    if proc.wait() != 0: raise RuntimeError(err[:300])
+    return dest
+
+
 if __name__ == "__main__":
     try:
-        main()
+        if len(sys.argv) > 2 and sys.argv[1] == "--character-sheet":
+            print(render_character_sheet(sys.argv[2]))
+        else:
+            main()
     except BrollNoMatch as e:
         print("BROLL_NO_MATCH:", e, flush=True)
         work = sys.argv[3] if len(sys.argv) > 3 else "/tmp/nexora-render"
