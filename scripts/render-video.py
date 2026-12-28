@@ -1488,13 +1488,767 @@ _GENERATED_LABELS = {
     "character": None,
 }
 
+# --- AZVIRA night-escalator cartoon style (Khaled 2026-12-29) ----------
+# Reference look he asked for: vertical night station, tall arched
+# windows over a lit city, two diagonal escalators, small round-faced
+# people with simple tired expressions riding past each other, muted
+# navy/teal/sage with warm gold lamps. Original drawing code only; the
+# ten selectable characters keep their colours/hair and the main one
+# still lip-syncs to the real voice envelope.
+NIGHT_STYLE_ID = 'azvira-night-escalator'
+_NIGHT_OUTLINE = (22, 24, 38)
+_NIGHT_FACE = (247, 241, 233)
+_NIGHT_RIDERS = [
+    # outfit, hair, style, prop
+    ((146, 84, 52), (40, 32, 28), "cap", "box"),
+    ((74, 96, 120), (168, 168, 172), "grey", "cane"),
+    ((96, 74, 110), (34, 28, 26), "bun", "mirror"),
+    ((64, 110, 96), (58, 38, 30), "long", "ball"),
+    ((120, 58, 58), (26, 24, 26), "short", "trophy"),
+    ((84, 84, 96), (46, 30, 24), "curly", "bag"),
+]
+_NIGHT_KIND_PROP = {"market": "box", "money": "bag", "study": "book",
+                    "tech": "phone", "presenter": "phone",
+                    "health": "book", "idea": "trophy", "gym": "ball",
+                    "cooking": "box", "sea": "bag", "city": "phone",
+                    "character": None}
+
+def _night_arch(c, x, y, w, h, t, seed):
+    sage, sage_d = (116, 138, 128), (82, 104, 98)
+    # Frame: rectangle + semicircular top, then the glass inset.
+    c.rect(x, y + w / 2, w, h - w / 2, sage)
+    c.ellipse(x + w / 2, y + w / 2, w / 2, w / 2, sage)
+    ix, iy, iw, ih = x + 14, y + 14, w - 28, h - 28
+    c.rect(ix, iy + iw / 2, iw, ih - iw / 2, (40, 42, 92))
+    c.ellipse(ix + iw / 2, iy + iw / 2, iw / 2, iw / 2, (40, 42, 92))
+    # Night gradient bands inside the glass (clipped by re-drawing the
+    # frame edges afterwards is overkill; bands stay inside the inset).
+    for k in range(6):
+        yy = iy + ih * k / 6
+        col = (40 + k * 4, 42 + k * 5, 92 - k * 6)
+        c.rect(ix + 4, yy + iw / 2 - 30, iw - 8, ih / 6, col)
+    c.ellipse(ix + iw / 2, iy + iw / 2, iw / 2 - 4, iw / 2 - 4, (44, 46, 96))
+    # Stars + moon, deterministic per window.
+    for k in range(14):
+        sx = ix + 12 + ((seed * 37 + k * 53) % max(20, int(iw - 24)))
+        sy = iy + 26 + ((seed * 61 + k * 41) % 240)
+        tw = 0.6 + 0.4 * math.sin(t * 1.7 + k * 1.3 + seed)
+        c.ellipse(sx, sy, 2.2 * tw, 2.2 * tw, (232, 230, 210))
+    if seed % 3 == 1:
+        c.ellipse(ix + iw - 42, iy + 96, 21, 21, (240, 232, 200))
+        c.ellipse(ix + iw - 34, iy + 90, 18, 18, (44, 46, 96))
+    # City silhouette with lit windows along the bottom of the glass.
+    base = iy + ih - 6
+    bx = ix + 6
+    k = 0
+    while bx < ix + iw - 18:
+        bw = 26 + ((seed * 29 + k * 17) % 30)
+        bh = 90 + ((seed * 43 + k * 31) % 150)
+        c.rect(bx, base - bh, bw, bh, (24, 28, 58))
+        for wy in range(int(base - bh + 14), int(base - 16), 22):
+            for wx in range(int(bx + 6), int(bx + bw - 6), 13):
+                if (wx * 7 + wy * 13 + seed) % 5 == 0:
+                    c.rect(wx, wy, 5, 7, (244, 198, 110))
+        bx += bw + 7
+        k += 1
+    # Mullions + sill + a little plant, like the reference.
+    c.line(ix + iw / 2, iy + 8, ix + iw / 2, iy + ih, 7, sage_d)
+    for f in (0.34, 0.58, 0.8):
+        c.line(ix, iy + ih * f, ix + iw, iy + ih * f, 6, sage_d)
+    c.rect(x - 8, y + h, w + 16, 14, sage_d)
+    px = x + w - 34
+    c.polygon([(px - 15, y + h), (px + 15, y + h), (px + 10, y + h - 24),
+               (px - 10, y + h - 24)], (150, 96, 70))
+    for k in range(5):
+        a = -math.pi / 2 + (k - 2) * 0.45
+        c.line(px, y + h - 22, px + 26 * math.cos(a), y + h - 22 + 26 * math.sin(a),
+               6, (70, 140, 92))
+
+def _night_lamp(c, x, y, t, seed):
+    glow = 0.75 + 0.25 * math.sin(t * 2.2 + seed * 2.0)
+    c.ellipse(x, y, 44 * glow, 44 * glow, (244, 198, 110, 26))
+    c.ellipse(x, y, 26 * glow, 26 * glow, (244, 198, 110, 40))
+    c.rounded_rect(x - 13, y - 24, 26, 48, 8, (196, 158, 96))
+    c.rounded_rect(x - 9, y - 19, 18, 38, 6, (252, 224, 160))
+    c.rect(x - 16, y - 30, 32, 7, (120, 96, 64))
+    c.rect(x - 16, y + 24, 32, 7, (120, 96, 64))
+
+def _night_band(c, top_y, dy, thickness, color):
+    c.polygon([(-60, top_y(-60) + dy), (780, top_y(780) + dy),
+               (780, top_y(780) + dy + thickness),
+               (-60, top_y(-60) + dy + thickness)], color)
+
+def _night_escalator(c, t, cy, direction, scene_i):
+    """One diagonal escalator band; steps travel with `direction`."""
+    slope = -0.5
+    def top_y(x):
+        return cy + slope * (x - 360)
+    # Side panel (teal tiles) then the step band on top of it.
+    c.polygon([(-60, top_y(-60) + 34), (780, top_y(780) + 34),
+               (780, top_y(780) + 150), (-60, top_y(-60) + 150)],
+              (66, 92, 96))
+    for gx in range(-40, 800, 56):
+        c.rect(gx, top_y(gx) + 40, 3, 106, (52, 74, 80))
+    for dy in (78, 114):
+        _night_band(c, top_y, dy, 3, (52, 74, 80))
+    _night_band(c, top_y, 148, 5, (196, 158, 96))
+    c.polygon([(-60, top_y(-60)), (780, top_y(780)),
+               (780, top_y(780) + 40), (-60, top_y(-60) + 40)],
+              (104, 118, 122))
+    # Moving step grooves.
+    off = (t * 46 * direction) % 52
+    for gx in range(-80, 820, 52):
+        x = gx + off
+        c.line(x, top_y(x) + 4, x + 30, top_y(x + 30) + 4, 5, (70, 84, 90))
+        c.line(x, top_y(x) + 38, x, top_y(x) + 6, 4, (70, 84, 90))
+    # Handrails: dark rail + warm gold edge light with travelling dots.
+    for dy, wd, col in ((-70, 13, (30, 34, 48)), (-55, 5, (150, 160, 158)),
+                        (-20, 9, (30, 34, 48))):
+        _night_band(c, top_y, dy, wd, col)
+    for k in range(9):
+        x = ((k * 104 + t * 46 * direction) % 900) - 90
+        c.ellipse(x, top_y(x) - 34, 5, 5, (244, 198, 110))
+    return top_y
+
+def _night_prop(c, prop, hx, hy, s, t):
+    if prop == "ball":
+        c.ellipse(hx, hy, 26 * s, 26 * s, (216, 118, 62))
+        c.arc(hx, hy, 26 * s, 26 * s, 0, math.pi * 2, 4 * s, _NIGHT_OUTLINE)
+        c.line(hx - 26 * s, hy, hx + 26 * s, hy, 3 * s, _NIGHT_OUTLINE)
+        c.arc(hx, hy, 13 * s, 26 * s, 0, math.pi * 2, 3 * s, _NIGHT_OUTLINE)
+    elif prop == "box":
+        c.rounded_rect(hx - 30 * s, hy - 22 * s, 60 * s, 44 * s, 5 * s,
+                       (196, 152, 96))
+        c.line(hx - 30 * s, hy - 6 * s, hx + 30 * s, hy - 6 * s, 4 * s,
+               (150, 110, 66))
+        c.line(hx, hy - 22 * s, hx, hy + 22 * s, 4 * s, (150, 110, 66))
+    elif prop == "cane":
+        c.line(hx, hy - 6 * s, hx + 8 * s, hy + 92 * s, 6 * s, (120, 84, 52))
+        c.arc(hx - 6 * s, hy - 8 * s, 12 * s, 10 * s, math.pi, math.pi * 2,
+              6 * s, (120, 84, 52))
+    elif prop == "mirror":
+        c.ellipse(hx, hy - 16 * s, 20 * s, 26 * s, (196, 214, 224))
+        c.arc(hx, hy - 16 * s, 20 * s, 26 * s, 0, math.pi * 2, 5 * s,
+              (170, 132, 80))
+        c.line(hx, hy + 10 * s, hx, hy + 34 * s, 7 * s, (170, 132, 80))
+    elif prop == "trophy":
+        c.polygon([(hx - 22 * s, hy - 34 * s), (hx + 22 * s, hy - 34 * s),
+                   (hx + 13 * s, hy + 2 * s), (hx - 13 * s, hy + 2 * s)],
+                  (232, 186, 84))
+        c.arc(hx - 26 * s, hy - 22 * s, 11 * s, 13 * s, math.pi * 0.5,
+              math.pi * 1.6, 5 * s, (232, 186, 84))
+        c.arc(hx + 26 * s, hy - 22 * s, 11 * s, 13 * s, -math.pi * 0.6,
+              math.pi * 0.5, 5 * s, (232, 186, 84))
+        c.rect(hx - 5 * s, hy + 2 * s, 10 * s, 16 * s, (196, 152, 64))
+        c.rect(hx - 17 * s, hy + 18 * s, 34 * s, 9 * s, (150, 110, 52))
+    elif prop == "bag":
+        c.rounded_rect(hx - 24 * s, hy - 8 * s, 48 * s, 40 * s, 7 * s,
+                       (96, 74, 58))
+        c.arc(hx, hy - 8 * s, 16 * s, 15 * s, math.pi, math.pi * 2, 6 * s,
+              (70, 52, 40))
+        c.rect(hx - 24 * s, hy + 6 * s, 48 * s, 6 * s, (232, 186, 84))
+    elif prop == "book":
+        c.polygon([(hx - 28 * s, hy - 20 * s), (hx, hy - 12 * s),
+                   (hx, hy + 24 * s), (hx - 28 * s, hy + 16 * s)],
+                  (240, 234, 218))
+        c.polygon([(hx + 28 * s, hy - 20 * s), (hx, hy - 12 * s),
+                   (hx, hy + 24 * s), (hx + 28 * s, hy + 16 * s)],
+                  (226, 218, 198))
+        c.line(hx, hy - 12 * s, hx, hy + 24 * s, 4 * s, (150, 140, 120))
+    elif prop == "phone":
+        c.rounded_rect(hx - 15 * s, hy - 30 * s, 30 * s, 56 * s, 7 * s,
+                       (28, 32, 46))
+        c.rounded_rect(hx - 11 * s, hy - 25 * s, 22 * s, 42 * s, 5 * s,
+                       (120, 200, 210))
+        c.ellipse(hx, hy + 21 * s, 3.5 * s, 3.5 * s, (200, 210, 220))
+
+def _night_person(c, x, feet_y, s, outfit, hair, style, prop, t,
+                  main=False, tired=True, glasses=False, accent=None):
+    """Small round-faced rider. Main character faces the viewer and
+    lip-syncs; passers-by keep the reference's weary closed-eye look."""
+    amp = (_speech_amp(t) or 0.0) if main else 0.0
+    bob = (2.6 * math.sin(t * 1.8) + (3.0 * amp * math.sin(t * 6.0) if main else 0)) * s
+    hip_y = feet_y - 86 * s + bob
+    shoulder_y = feet_y - 158 * s + bob
+    head_cy = feet_y - 208 * s + bob
+    head_r = 46 * s
+    c.ellipse(x, feet_y + 8 * s, 52 * s, 10 * s, (16, 20, 34, 80))
+    # Legs + shoes (dark trousers, simple lines like the reference).
+    for side in (-1, 1):
+        c.line(x + side * 17 * s, hip_y, x + side * 21 * s, feet_y - 8 * s,
+               21 * s, (44, 46, 62))
+        c.ellipse(x + side * 24 * s, feet_y - 4 * s, 17 * s, 8 * s,
+                   _NIGHT_OUTLINE)
+    # Body with a dark outline pass underneath.
+    for grow, col in ((5 * s, _NIGHT_OUTLINE), (0, outfit)):
+        c.polygon([(x - 40 * s - grow, hip_y + 14 * s),
+                   (x - 34 * s - grow, shoulder_y),
+                   (x + 34 * s + grow, shoulder_y),
+                   (x + 40 * s + grow, hip_y + 14 * s)], col)
+    if accent:
+        c.polygon([(x - 13 * s, shoulder_y + 4 * s),
+                   (x + 13 * s, shoulder_y + 4 * s),
+                   (x, shoulder_y + 52 * s)], accent)
+    # Arms: main gestures on speech beats; riders hold their prop / rail.
+    pose, env = _gesture(t, amp) if main else ("rest", 0.0)
+    hands = {}
+    for side in (-1, 1):
+        sx, sy = x + side * 34 * s, shoulder_y + 14 * s
+        if main and side == 1 and pose != "rest":
+            hx = x + (74 + 16 * env) * s
+            hy = shoulder_y + (58 - 44 * env) * s
+        elif prop and side == 1:
+            hx, hy = x + 52 * s, hip_y - 26 * s
+        else:
+            hx, hy = x + side * 54 * s, hip_y - 8 * s
+        hands[side] = (hx, hy)
+        c.line(sx, sy, hx, hy, 19 * s, outfit)
+        c.ellipse(hx, hy, 11 * s, 11 * s, _NIGHT_FACE)
+        if main:  # five little fingers on the gesturing hand
+            for fk in range(5):
+                a = -1.2 + fk * 0.55
+                c.line(hx, hy, hx + 15 * s * math.cos(a),
+                       hy + 15 * s * math.sin(a), 4.5 * s, _NIGHT_FACE)
+    if prop:
+        _night_prop(c, prop, hands[1][0] + 8 * s, hands[1][1] - 4 * s, s, t)
+    # Hair behind the face for long/hijab/curly styles.
+    if style in ("long", "hijab", "curly", "bob"):
+        c.ellipse(x, head_cy - 4 * s, head_r + 9 * s, head_r + 13 * s, hair)
+        drop = {"long": 96, "hijab": 88, "curly": 62, "bob": 48}[style]
+        c.ellipse(x - (head_r + 2 * s), head_cy + drop * 0.42 * s,
+                  15 * s, drop * 0.55 * s, hair)
+        c.ellipse(x + (head_r + 2 * s), head_cy + drop * 0.42 * s,
+                  15 * s, drop * 0.55 * s, hair)
+        if style == "curly":
+            for k in range(9):
+                a = math.pi * (0.08 + k * 0.11)
+                c.ellipse(x - (head_r + 4 * s) * math.cos(a),
+                          head_cy - (head_r + 2 * s) * math.sin(a) + 10 * s,
+                          13 * s, 13 * s, hair)
+    # Face: pale round, dark outline, rosy cheeks.
+    c.ellipse(x, head_cy, head_r + 4 * s, head_r + 6 * s, _NIGHT_OUTLINE)
+    c.ellipse(x, head_cy, head_r, head_r + 2 * s, _NIGHT_FACE)
+    for side in (-1, 1):
+        c.ellipse(x + side * 29 * s, head_cy + 17 * s, 9 * s, 6 * s,
+                  (238, 168, 150, 150))
+    # Hair cap / hijab wrap / cap / bun / beard over the face top.
+    if style == "hijab":
+        c.polygon([(x - head_r, head_cy - 8 * s), (x - 26 * s, head_cy - head_r - 4 * s),
+                   (x + 27 * s, head_cy - head_r - 4 * s), (x + head_r, head_cy - 10 * s),
+                   (x + 32 * s, head_cy + 2 * s), (x, head_cy - 24 * s),
+                   (x - 32 * s, head_cy + 2 * s)], hair)
+    elif style == "cap":
+        c.ellipse(x, head_cy - head_r + 14 * s, head_r + 2 * s, 24 * s, hair)
+        c.ellipse(x + head_r + 12 * s, head_cy - head_r + 22 * s, 26 * s, 8 * s, hair)
+    elif style in ("short", "slick", "grey", "beard", "bun", "long", "bob", "curly"):
+        c.polygon([(x - head_r, head_cy - 12 * s), (x - 28 * s, head_cy - head_r - 2 * s),
+                   (x + 18 * s, head_cy - head_r - 6 * s), (x + head_r, head_cy - 22 * s),
+                   (x + 36 * s, head_cy - 2 * s), (x + 8 * s, head_cy - 24 * s),
+                   (x - 22 * s, head_cy - 22 * s), (x - 38 * s, head_cy + 2 * s)], hair)
+        if style == "bun":
+            c.ellipse(x, head_cy - head_r - 8 * s, 19 * s, 16 * s, hair)
+        if style == "beard":
+            c.ellipse(x, head_cy + 34 * s, 34 * s, 24 * s, hair)
+            c.ellipse(x, head_cy + 22 * s, 27 * s, 18 * s, _NIGHT_FACE)
+    if glasses:
+        for side in (-1, 1):
+            c.arc(x + side * 18 * s, head_cy + 2 * s, 14 * s, 12 * s,
+                  0, math.pi * 2, 4 * s, _NIGHT_OUTLINE)
+        c.line(x - 5 * s, head_cy, x + 5 * s, head_cy, 4 * s, _NIGHT_OUTLINE)
+    # Eyes/brows/mouth: main awake + lip-sync, riders weary.
+    blink = main and (t % 3.7) > 3.52
+    for side in (-1, 1):
+        ex = x + side * 18 * s
+        if tired or blink:
+            c.arc(ex, head_cy + 2 * s, 8 * s, 6 * s, math.pi * 1.08,
+                  math.pi * 1.92, 4.5 * s, _NIGHT_OUTLINE)
+        else:
+            c.ellipse(ex, head_cy + 2 * s, 4.6 * s, 6.4 * s, _NIGHT_OUTLINE)
+        brow_dy = (7 if tired else 0) * s
+        c.line(ex - 9 * s, head_cy - 15 * s + brow_dy,
+               ex + 9 * s, head_cy - 17 * s, 4.5 * s, _NIGHT_OUTLINE)
+    if main:
+        open_h = 2.5 + 9 * amp
+        c.ellipse(x, head_cy + 26 * s, (6 + 3 * amp) * s, open_h * s,
+                  (122, 58, 58))
+        if amp > 0.25:
+            c.ellipse(x, head_cy + (26 + open_h * 0.4) * s, 5 * s, 3.4 * s,
+                      (216, 120, 120))
+    elif tired:
+        c.arc(x, head_cy + 34 * s, 9 * s, 7 * s, math.pi * 1.15,
+              math.pi * 1.85, 4.5 * s, _NIGHT_OUTLINE)
+    else:
+        c.arc(x, head_cy + 20 * s, 10 * s, 8 * s, math.pi * 0.15,
+              math.pi * 0.85, 4.5 * s, _NIGHT_OUTLINE)
+    return head_cy
+
+_NIGHT_BG_CACHE = {}
+
+def _night_background(scene_i):
+    """Static station (wall, arches, lamps, floor, vignette) baked
+    once per scene; per-frame work is escalators + people only."""
+    if scene_i in _NIGHT_BG_CACHE:
+        return _NIGHT_BG_CACHE[scene_i]
+    c = _Canvas((24, 30, 56), (46, 60, 70))
+    c.frame()
+    c.rect(0, 0, 720, 1280, (46, 60, 70))
+    for gx in range(0, 721, 90):
+        c.line(gx, 0, gx, 1280, 3, (40, 52, 62))
+    drift = 10 * math.sin(scene_i * 1.7)
+    for i, ax in enumerate((-96, 150, 396, 642)):
+        _night_arch(c, ax + drift * (0.4 + i * 0.15), 66, 196, 640, 0.0,
+                    scene_i * 4 + i + 1)
+    for i, lx in enumerate((128, 374, 620)):
+        _night_lamp(c, lx + drift * 0.6, 330, 0.0, scene_i + i)
+    c.polygon([(0, 1130), (720, 1010), (720, 1280), (0, 1280)], (52, 68, 76))
+    for gx in range(-60, 800, 72):
+        c.line(gx, 1280, gx + 190, 1006, 3, (44, 58, 66))
+    for k in range(5):
+        a = 26 - k * 5
+        c.rect(0, k * 26, 720, 26, (10, 12, 26, a))
+        c.rect(0, 1280 - (k + 1) * 26, 720, 26, (10, 12, 26, a))
+        c.rect(k * 18, 0, 18, 1280, (10, 12, 26, a))
+        c.rect(720 - (k + 1) * 18, 0, 18, 1280, (10, 12, 26, a))
+    bg = bytes(c.buf)
+    if len(_NIGHT_BG_CACHE) > 4:
+        _NIGHT_BG_CACHE.clear()
+    _NIGHT_BG_CACHE[scene_i] = bg
+    return bg
+
+def _draw_night_scene(c, t, kind, scene_i):
+    """Full reference-style frame: arched night station + escalators."""
+    c.buf[:] = _night_background(scene_i)
+    # Back escalator (riders travelling up/right) + its people.
+    back_y = _night_escalator(c, t, 742, 1, scene_i)
+    for k in range(3):
+        x = ((k * 310 + scene_i * 140 + t * 38) % 980) - 130
+        outfit, hair, style, prop = _NIGHT_RIDERS[(scene_i + k) % len(_NIGHT_RIDERS)]
+        _night_person(c, x, back_y(x) - 6, 0.82, outfit, hair, style,
+                      prop, t + k, tired=True)
+    # Front escalator (riders travelling down/left, bigger).
+    front_y = _night_escalator(c, t, 1006, -1, scene_i)
+    for k in range(2):
+        x = 850 - ((k * 430 + scene_i * 210 + t * 30) % 980)
+        outfit, hair, style, prop = _NIGHT_RIDERS[(scene_i + k + 3) % len(_NIGHT_RIDERS)]
+        _night_person(c, x, front_y(x) - 4, 0.98, outfit, hair, style,
+                      prop, t + k * 2, tired=True)
+    # The chosen AZVIRA character rides front-centre, awake, talking.
+    ch = _char()
+    main_x = 330 + 26 * math.sin(t * 0.5 + scene_i)
+    _night_person(c, main_x, front_y(main_x) + 58, 1.18, ch["outfit"],
+                  ch["hair"], ch["style"], _NIGHT_KIND_PROP.get(kind), t,
+                  main=True, tired=False, glasses=bool(ch.get("glasses")),
+                  accent=ch.get("accent"))
+    # Gold dust + soft vignette, like the reference grade.
+    for k in range(26):
+        dx = (k * 97 + scene_i * 61 + t * (6 + k % 5)) % 740 - 10
+        dy = (k * 149 + scene_i * 83) % 1180 + 40 + 14 * math.sin(t + k)
+        c.ellipse(dx, dy, 2.4, 2.4, (244, 210, 140, 90))
+
+# --- AZVIRA night-escalator PRO style (Khaled 2026-12-29, v2) ---------
+# He asked for it more professional, a normal character with the same
+# small simple hand as his reference clip, and everything else kept.
+# Additive layer over the v1 drawing above (nothing deleted): slimmer
+# normal proportions, tiny outlined hands with short fingers held
+# together (never a white ball, never splayed sticks), cream-framed
+# arched windows in perspective, individual 3D escalator steps, thin
+# ink outlines, muted navy/purple/teal with warm gold lamps. Voice
+# stays Egyptian colloquial by default (ar-EG Shakir/Salma +
+# egyptianize wording) unless the user picked another dialect/voice.
+_PRO_INK = (24, 26, 40)
+_PRO_FACE = (248, 242, 234)
+_PRO_CREAM = (205, 194, 168)
+_PRO_SAGE = (110, 134, 126)
+_PRO_GOLD = (238, 192, 106)
+_PRO_HAND_INK = (92, 76, 82)  # soft ink, hands never look gloved
+
+def _pro_hand(c, hx, hy, s, facing=1, grip=False, lift=0.0):
+    """Normal small hand like the reference: a little pale palm with
+    four short fingers held together and a thumb, thin ink outline.
+    grip=True curls the fingers over a rail/prop instead of hanging."""
+    # Ink under-pass, then the pale palm.
+    c.ellipse(hx, hy, 8.2 * s, 10 * s, _PRO_HAND_INK)
+    c.ellipse(hx, hy, 7 * s, 8.8 * s, _PRO_FACE)
+    if grip:
+        for k in range(4):
+            fx = hx + facing * (-6 + k * 4.2) * s
+            c.arc(fx, hy + 3 * s, 3.4 * s, 6.5 * s, math.pi * 0.05,
+                  math.pi * 0.95, 4.6 * s, _PRO_HAND_INK)
+            c.arc(fx, hy + 3 * s, 3.4 * s, 6.5 * s, math.pi * 0.05,
+                  math.pi * 0.95, 3.0 * s, _PRO_FACE)
+    else:
+        for k, ln in enumerate((7, 9, 8, 6)):
+            fx = hx + facing * (-4.8 + k * 3.4) * s
+            tx = fx + facing * (1.5 + lift * 3) * s
+            ty = hy + (7 + ln - lift * 6) * s
+            c.line(fx, hy + 5 * s, tx, ty, 4.0 * s, _PRO_HAND_INK)
+            c.line(fx, hy + 5 * s, tx, ty, 2.9 * s, _PRO_FACE)
+    # Thumb angled in from the side, shorter than the fingers.
+    c.line(hx + facing * 7 * s, hy + 1 * s,
+           hx + facing * (10 + lift * 4) * s, hy + (7 - lift * 8) * s,
+           4.2 * s, _PRO_HAND_INK)
+    c.line(hx + facing * 7 * s, hy + 1 * s,
+           hx + facing * (10 + lift * 4) * s, hy + (7 - lift * 8) * s,
+           3.0 * s, _PRO_FACE)
+
+def _pro_arch(c, x, y, w, h, seed):
+    # Cream outer frame, sage trim, deep purple night glass.
+    for grow, col in ((10, _PRO_CREAM), (4, _PRO_SAGE), (0, (38, 36, 84))):
+        c.rect(x - grow, y + w / 2 - grow, w + 2 * grow,
+               h - w / 2 + grow, col)
+        c.ellipse(x + w / 2, y + w / 2, w / 2 + grow, w / 2 + grow, col)
+    ix, iy, iw, ih = x + 12, y + 12, w - 24, h - 24
+    c.rect(ix, iy + iw / 2, iw, ih - iw / 2, (42, 38, 92))
+    c.ellipse(ix + iw / 2, iy + iw / 2, iw / 2, iw / 2, (42, 38, 92))
+    for k in range(1, 7):  # purple gradient, clipped to the arch
+        yy = iy + ih * k / 7
+        inset = 0
+        if yy < iy + iw / 2:
+            inset = iw / 2 - math.sqrt(max(0.0, (iw / 2) ** 2 -
+                                           (iy + iw / 2 - yy) ** 2))
+        c.rect(ix + inset, yy, iw - 2 * inset, ih / 7 + 2,
+               (42 + k * 3, 38 + k * 4, 92 - k * 7))
+    for k in range(16):  # stars
+        sx = ix + 10 + ((seed * 41 + k * 47) % max(20, int(iw - 20)))
+        sy = iy + 22 + ((seed * 67 + k * 37) % 250)
+        c.ellipse(sx, sy, 1.8, 1.8, (236, 232, 214))
+    if seed % 3 == 2:  # crescent moon in one window
+        c.ellipse(ix + iw - 40, iy + 104, 20, 20, (244, 236, 204))
+        c.ellipse(ix + iw - 31, iy + 97, 17, 17, (46, 42, 96))
+    base = iy + ih - 4  # lit city silhouette
+    bx, k = ix + 4, 0
+    while bx < ix + iw - 16:
+        bw = 24 + ((seed * 31 + k * 19) % 30)
+        bh = 96 + ((seed * 47 + k * 29) % 168)
+        c.rect(bx, base - bh, bw, bh, (22, 24, 56))
+        c.polygon([(bx, base - bh), (bx + bw / 2, base - bh - 12),
+                   (bx + bw, base - bh)], (22, 24, 56))
+        for wy in range(int(base - bh + 16), int(base - 14), 21):
+            for wx in range(int(bx + 6), int(bx + bw - 6), 12):
+                if (wx * 7 + wy * 11 + seed) % 5 == 0:
+                    c.rect(wx, wy, 5, 7, (246, 202, 116))
+        bx += bw + 8
+        k += 1
+    # Thin mullions, sill, little potted plant like the reference.
+    c.rect(ix + iw / 2 - 3, iy + 6, 6, ih - 6, _PRO_SAGE)
+    for f in (0.36, 0.6, 0.82):
+        c.rect(ix, iy + ih * f - 2.5, iw, 5, _PRO_SAGE)
+    c.rect(x - 14, y + h + 6, w + 28, 13, _PRO_CREAM)
+    c.rect(x - 14, y + h + 19, w + 28, 6, _PRO_SAGE)
+    px = x + w - 30
+    c.polygon([(px - 14, y + h + 6), (px + 14, y + h + 6),
+               (px + 9, y + h - 18), (px - 9, y + h - 18)], (152, 98, 72))
+    for k in range(5):
+        a = -math.pi / 2 + (k - 2) * 0.48
+        c.line(px, y + h - 16, px + 24 * math.cos(a),
+               y + h - 16 + 24 * math.sin(a), 5, (72, 142, 94))
+        c.ellipse(px + 26 * math.cos(a), y + h - 16 + 26 * math.sin(a),
+                  7, 5, (88, 164, 104))
+
+def _pro_lamp(c, x, y):
+    c.ellipse(x, y, 40, 52, (238, 192, 106, 22))
+    c.ellipse(x, y, 24, 34, (238, 192, 106, 34))
+    c.rounded_rect(x - 11, y - 22, 22, 44, 7, (196, 158, 96))
+    c.rounded_rect(x - 7, y - 17, 14, 34, 5, (254, 228, 166))
+    c.rect(x - 14, y - 27, 28, 6, (110, 88, 58))
+    c.rect(x - 14, y + 22, 28, 6, (110, 88, 58))
+
+_PRO_BG_CACHE = {}
+
+def _pro_background(scene_i):
+    """Baked station: perspective ceiling beams, cream arched windows
+    over a purple city, pillars with gold lamps, tiled lower wall."""
+    if scene_i in _PRO_BG_CACHE:
+        return _PRO_BG_CACHE[scene_i]
+    c = _Canvas((16, 18, 40), (44, 58, 66))
+    c.frame()
+    for k in range(16):  # wall gradient
+        c.rect(0, k * 80, 720, 82, (30 + k, 40 + k, 58 + k // 2))
+    drift = 8 * math.sin(scene_i * 1.7)
+    for i, ax in enumerate((-86, 118, 322, 526)):
+        _pro_arch(c, ax + drift * (0.3 + i * 0.12), 78, 172, 612,
+                  scene_i * 4 + i + 1)
+    for i, px in enumerate((96, 300, 504, 692)):  # pillars + lamps
+        c.rect(px + drift * 0.5, 60, 26, 660, (62, 84, 88))
+        c.rect(px + drift * 0.5, 60, 6, 660, (84, 108, 110))
+        _pro_lamp(c, px + 13 + drift * 0.5, 352)
+    # Ceiling: diagonal beams converging, like the reference roof.
+    c.polygon([(0, 0), (720, 0), (720, 66), (0, 128)], (20, 24, 48))
+    for k in range(6):
+        x0 = -80 + k * 150
+        c.line(x0, 128, x0 + 210, 0, 10, (52, 66, 84))
+    # Lower tiled wall + floor sheen at the bottom.
+    c.polygon([(0, 1146), (720, 1026), (720, 1280), (0, 1280)],
+              (54, 72, 78))
+    for gx in range(-60, 820, 64):
+        c.line(gx, 1280, gx + 170, 1020, 3, (44, 60, 68))
+    for k in range(4):
+        yy = 1108 + k * 46
+        c.line(0, yy + 60, 720, yy - 60, 3, (44, 60, 68))
+    # Small arched doorway glow, bottom centre-left.
+    c.rect(238, 1186, 92, 94, (24, 28, 52))
+    c.ellipse(284, 1186, 46, 46, (24, 28, 52))
+    c.arc(284, 1186, 46, 46, math.pi, math.pi * 2, 6, _PRO_CREAM)
+    for k in range(5):  # vignette
+        a = 30 - k * 6
+        c.rect(0, k * 24, 720, 24, (8, 10, 24, a))
+        c.rect(0, 1280 - (k + 1) * 24, 720, 24, (8, 10, 24, a))
+        c.rect(k * 16, 0, 16, 1280, (8, 10, 24, a))
+        c.rect(720 - (k + 1) * 16, 0, 16, 1280, (8, 10, 24, a))
+    bg = bytes(c.buf)
+    if len(_PRO_BG_CACHE) > 4:
+        _PRO_BG_CACHE.clear()
+    _PRO_BG_CACHE[scene_i] = bg
+    return bg
+
+def _pro_escalator_base(c, t, cy, direction):
+    """Individual 3D steps + teal tiled side panel + brass trim.
+    Returns top_y(x): the step surface line people stand on."""
+    slope = -0.60
+    def top_y(x):
+        return cy + slope * (x - 360)
+    # Side panel under the steps.
+    c.polygon([(-80, top_y(-80) + 66), (800, top_y(800) + 66),
+               (800, top_y(800) + 196), (-80, top_y(-80) + 196)],
+              (64, 92, 96))
+    for gx in range(-60, 820, 54):
+        c.line(gx, top_y(gx) + 74, gx - 18, top_y(gx) + 190, 4.5,
+               (50, 72, 78))
+    for dy in (112, 152):
+        _night_band(c, top_y, dy, 4, (50, 72, 78))
+    _night_band(c, top_y, 190, 6, (196, 158, 96))
+    _night_band(c, top_y, 66, 26, (255, 255, 255, 14))
+    _night_band(c, top_y, 164, 30, (0, 0, 0, 36))
+    for gx in range(-40, 820, 108):
+        c.ellipse(gx, top_y(gx) + 84, 3, 3, (196, 168, 110))
+    _night_band(c, top_y, 62, 5, (30, 36, 50))
+    # Moving individual steps: pale tread, darker riser, ink edge.
+    off = (t * 42 * direction) % 46
+    for gx in range(-140, 880, 46):
+        x = gx + off
+        y = top_y(x)
+        c.polygon([(x, y), (x + 44, y - 26), (x + 62, y + 24),
+                   (x + 18, y + 50)], (158, 164, 162))
+        c.polygon([(x + 18, y + 50), (x + 62, y + 24), (x + 62, y + 46),
+                   (x + 18, y + 72)], (104, 114, 118))
+        c.line(x + 18, y + 50, x + 62, y + 24, 4, (70, 80, 86))
+        c.line(x + 22, y + 34, x + 56, y + 14, 3.5, (130, 138, 136))
+        c.line(x + 16, y + 18, x + 50, y - 2, 3.5, (140, 146, 144))
+    return top_y
+
+def _pro_rail(c, t, top_y, direction):
+    """Front handrail drawn over the riders' legs, gold light dots
+    travelling with the steps, like the reference."""
+    _night_band(c, top_y, -64, 11, (28, 32, 46))
+    _night_band(c, top_y, -52, 4, (150, 160, 158))
+    _night_band(c, top_y, -26, 8, (28, 32, 46))
+    for k in range(10):
+        x = ((k * 96 + t * 42 * direction) % 920) - 100
+        c.ellipse(x, top_y(x) - 40, 4.5, 4.5, _PRO_GOLD)
+        c.ellipse(x, top_y(x) - 40, 9, 9, (238, 192, 106, 40))
+
+def _pro_person(c, x, feet_y, s, outfit, hair, style, prop, t,
+                main=False, tired=True, glasses=False, accent=None,
+                facing=1):
+    """Normal slim character, reference proportions: small round pale
+    face, narrow jacket, separate trouser legs, tiny simple hands.
+    Main faces the viewer three-quarter and lip-syncs; riders pass
+    in profile with the weary look, hand on the rail or their prop."""
+    amp = (_speech_amp(t) or 0.0) if main else 0.0
+    bob = (2.0 * math.sin(t * 1.8) +
+           (2.4 * amp * math.sin(t * 6.0) if main else 0)) * s
+    hip_y = feet_y - 102 * s + bob
+    shoulder_y = feet_y - 186 * s + bob
+    head_cy = feet_y - 230 * s + bob
+    head_r = 29 * s
+    c.ellipse(x, feet_y + 7 * s, 40 * s, 8 * s, (12, 16, 30, 90))
+    # Trouser legs: one a step forward in the travel direction.
+    for leg, (dx, shade) in enumerate(((-13, 0), (15, 14))):
+        fx = x + facing * dx * s
+        col = (46 + shade, 48 + shade, 64 + shade)
+        c.polygon([(x + facing * (dx - 9) * s, hip_y),
+                   (x + facing * (dx + 9) * s, hip_y),
+                   (fx + 8 * s, feet_y - 10 * s),
+                   (fx - 8 * s, feet_y - 10 * s)], col)
+        c.ellipse(fx + facing * 6 * s, feet_y - 5 * s, 15 * s, 6.5 * s,
+                  _PRO_INK)
+        c.ellipse(fx + facing * 8 * s, feet_y - 7 * s, 11 * s, 4.5 * s,
+                  (58, 52, 58))
+    # Far arm behind the torso, hand hanging small and simple.
+    far_hx, far_hy = x - facing * 40 * s, hip_y - 6 * s
+    c.line(x - facing * 24 * s, shoulder_y + 12 * s, far_hx, far_hy,
+           15 * s, tuple(max(0, v - 26) for v in outfit))
+    _pro_hand(c, far_hx, far_hy + 6 * s, s, facing=-facing)
+    # Jacket: narrow waist, ink outline, side shading, shirt V.
+    for grow, col in ((3.5 * s, _PRO_INK), (0, outfit)):
+        c.polygon([(x - 27 * s - grow, hip_y + 16 * s),
+                   (x - 24 * s - grow, shoulder_y),
+                   (x + 24 * s + grow, shoulder_y),
+                   (x + 27 * s + grow, hip_y + 16 * s)], col)
+    c.polygon([(x + 8 * s, shoulder_y + 4 * s),
+               (x + 24 * s, shoulder_y + 2 * s),
+               (x + 27 * s, hip_y + 16 * s), (x + 12 * s, hip_y + 16 * s)],
+              (0, 0, 0, 42))
+    if accent:
+        c.polygon([(x - 10 * s, shoulder_y + 3 * s),
+                   (x + 10 * s, shoulder_y + 3 * s),
+                   (x, shoulder_y + 40 * s)], accent)
+    for k in range(3):
+        c.ellipse(x + 3 * s, shoulder_y + (52 + k * 22) * s, 2.4 * s,
+                  2.4 * s, _PRO_INK)
+    c.line(x - 18 * s, hip_y - 8 * s, x - 6 * s, hip_y - 8 * s, 3 * s,
+           _PRO_INK)
+    # Near arm: sleeve to elbow, forearm to the small hand.
+    pose, env = _gesture(t, amp) if main else ("rest", 0.0)
+    if main and pose != "rest":
+        hx = x + facing * (52 + 14 * env) * s
+        hy = shoulder_y + (74 - 52 * env) * s
+        lift = env
+    elif prop:
+        hx, hy, lift = x + facing * 44 * s, hip_y - 34 * s, 0.0
+    else:  # gripping the handrail in front
+        hx, hy, lift = x + facing * 46 * s, hip_y - 20 * s, 0.0
+    ex = (x + facing * 24 * s + hx) / 2 + facing * 8 * s
+    ey = (shoulder_y + 12 * s + hy) / 2 + 16 * s
+    c.line(x + facing * 24 * s, shoulder_y + 12 * s, ex, ey, 17 * s,
+           outfit)
+    c.line(ex, ey, hx, hy, 12 * s, outfit)
+    c.ellipse(ex, ey, 8 * s, 8 * s, outfit)
+    if prop:
+        _night_prop(c, prop, hx + facing * 12 * s, hy - 2 * s, 0.82 * s, t)
+        _pro_hand(c, hx, hy + 4 * s, s, facing=facing, grip=True)
+    else:
+        _pro_hand(c, hx, hy + 4 * s, s, facing=facing,
+                  grip=not main, lift=lift)
+    # Neck + head.
+    c.rect(x - 7 * s, head_cy + head_r - 8 * s, 14 * s, 18 * s, _PRO_FACE)
+    if style in ("long", "hijab", "curly", "bob"):
+        c.ellipse(x, head_cy - 3 * s, head_r + 7 * s, head_r + 10 * s, hair)
+        drop = {"long": 74, "hijab": 68, "curly": 48, "bob": 38}[style]
+        c.ellipse(x - (head_r + 1 * s), head_cy + drop * 0.4 * s,
+                  11 * s, drop * 0.52 * s, hair)
+        c.ellipse(x + (head_r + 1 * s), head_cy + drop * 0.4 * s,
+                  11 * s, drop * 0.52 * s, hair)
+        if style == "curly":
+            for k in range(8):
+                a = math.pi * (0.1 + k * 0.12)
+                c.ellipse(x - (head_r + 3 * s) * math.cos(a),
+                          head_cy - (head_r + 1 * s) * math.sin(a) + 8 * s,
+                          10 * s, 10 * s, hair)
+    c.ellipse(x, head_cy, head_r + 3 * s, head_r + 4.5 * s, _PRO_INK)
+    c.ellipse(x, head_cy, head_r, head_r + 1.5 * s, _PRO_FACE)
+    c.ellipse(x - head_r + 2 * s, head_cy + 4 * s, 5 * s, 7 * s, _PRO_FACE)
+    for side in (-1, 1):
+        c.ellipse(x + side * 19 * s, head_cy + 12 * s, 6.5 * s, 4.5 * s,
+                  (238, 170, 152, 130))
+    if style == "hijab":
+        c.polygon([(x - head_r, head_cy - 6 * s),
+                   (x - 18 * s, head_cy - head_r - 3 * s),
+                   (x + 19 * s, head_cy - head_r - 3 * s),
+                   (x + head_r, head_cy - 8 * s), (x + 22 * s, head_cy + 2 * s),
+                   (x, head_cy - 17 * s), (x - 22 * s, head_cy + 2 * s)], hair)
+    elif style == "cap":
+        c.ellipse(x, head_cy - head_r + 10 * s, head_r + 1 * s, 17 * s, hair)
+        c.ellipse(x + facing * (head_r + 10 * s), head_cy - head_r + 16 * s,
+                  20 * s, 6 * s, hair)
+    elif style in ("short", "slick", "grey", "beard", "bun", "long",
+                   "bob", "curly"):
+        c.polygon([(x - head_r, head_cy - 9 * s),
+                   (x - 19 * s, head_cy - head_r - 2 * s),
+                   (x + 13 * s, head_cy - head_r - 5 * s),
+                   (x + head_r, head_cy - 16 * s),
+                   (x + 25 * s, head_cy - 1 * s), (x + 6 * s, head_cy - 17 * s),
+                   (x - 15 * s, head_cy - 16 * s),
+                   (x - 26 * s, head_cy + 1 * s)], hair)
+        if style == "bun":
+            c.ellipse(x, head_cy - head_r - 6 * s, 14 * s, 12 * s, hair)
+        if style == "beard":
+            c.ellipse(x, head_cy + 24 * s, 24 * s, 17 * s, hair)
+            c.ellipse(x, head_cy + 15 * s, 19 * s, 13 * s, _PRO_FACE)
+    if glasses:
+        for side in (-1, 1):
+            c.arc(x + side * 12 * s, head_cy + 2 * s, 10 * s, 9 * s,
+                  0, math.pi * 2, 3 * s, _PRO_INK)
+        c.line(x - 3 * s, head_cy, x + 3 * s, head_cy, 3 * s, _PRO_INK)
+    blink = main and (t % 3.7) > 3.52
+    for side in (-1, 1):
+        ex = x + side * 12 * s + (facing * 3 * s if not main else 0)
+        if tired or blink:
+            c.arc(ex, head_cy + 2 * s, 5.5 * s, 4.5 * s, math.pi * 1.08,
+                  math.pi * 1.92, 3.4 * s, _PRO_INK)
+        else:
+            c.ellipse(ex, head_cy + 2 * s, 3.2 * s, 4.6 * s, _PRO_INK)
+            c.ellipse(ex + 1.2 * s, head_cy, 1.2 * s, 1.6 * s,
+                      (255, 255, 255))
+        brow = (5 if tired else 0) * s
+        c.line(ex - 6.5 * s, head_cy - 11 * s + brow,
+               ex + 6.5 * s, head_cy - 12.5 * s, 3.4 * s, _PRO_INK)
+    c.line(x + facing * 2 * s, head_cy + 6 * s, x, head_cy + 13 * s,
+           2.6 * s, (206, 164, 140))
+    if main:
+        open_h = 1.6 + 4.6 * amp
+        c.ellipse(x, head_cy + 19 * s, (4.5 + 2 * amp) * s, open_h * s,
+                  (122, 58, 58))
+        if amp > 0.3:
+            c.ellipse(x, head_cy + (19 + open_h * 0.4) * s, 3.6 * s,
+                      2.4 * s, (216, 120, 120))
+    elif tired:
+        c.arc(x, head_cy + 25 * s, 6.5 * s, 5 * s, math.pi * 1.15,
+              math.pi * 1.85, 3.4 * s, _PRO_INK)
+    else:
+        c.arc(x, head_cy + 14 * s, 7 * s, 6 * s, math.pi * 0.15,
+              math.pi * 0.85, 3.4 * s, _PRO_INK)
+    return head_cy
+
+def _draw_night_scene_pro(c, t, kind, scene_i):
+    """Professional reference-style frame: perspective station, two
+    diagonal escalators with individual steps, normal slim people
+    with small simple hands passing each other, chosen character
+    front-centre awake and lip-syncing to the Egyptian voice."""
+    c.buf[:] = _pro_background(scene_i)
+    back_y = _pro_escalator_base(c, t, 706, 1)
+    for k in range(3):
+        x = ((k * 330 + scene_i * 150 + t * 34) % 1020) - 150
+        outfit, hair, style, prop = _NIGHT_RIDERS[
+            (scene_i + k) % len(_NIGHT_RIDERS)]
+        _pro_person(c, x, back_y(x) - 2, 0.80, outfit, hair, style,
+                    prop, t + k, tired=True, facing=1)
+    _pro_rail(c, t, back_y, 1)
+    front_y = _pro_escalator_base(c, t, 992, -1)
+    for k in range(2):
+        x = 880 - ((k * 470 + scene_i * 230 + t * 27) % 1020)
+        outfit, hair, style, prop = _NIGHT_RIDERS[
+            (scene_i + k + 3) % len(_NIGHT_RIDERS)]
+        _pro_person(c, x, front_y(x) - 2, 0.96, outfit, hair, style,
+                    prop, t + k * 2, tired=True, facing=-1)
+    ch = _char()
+    main_x = 322 + 22 * math.sin(t * 0.5 + scene_i)
+    _pro_person(c, main_x, front_y(main_x) + 54, 1.22, ch["outfit"],
+                ch["hair"], ch["style"], _NIGHT_KIND_PROP.get(kind), t,
+                main=True, tired=False, glasses=bool(ch.get("glasses")),
+                accent=ch.get("accent"), facing=1)
+    _pro_rail(c, t, front_y, -1)
+    # Foreground escalator edge, bottom-left, for depth.
+    fg_y = lambda x: 1296 - 0.60 * x
+    c.polygon([(-40, fg_y(-40)), (430, fg_y(430)), (430, fg_y(430) + 90),
+               (-40, fg_y(-40) + 90)], (44, 64, 70))
+    _night_band(c, fg_y, -34, 12, (22, 26, 40))
+    _night_band(c, fg_y, -20, 4, (196, 158, 96))
+    for k in range(5):
+        x = 30 + k * 92
+        c.ellipse(x, fg_y(x) - 8, 4, 4, _PRO_GOLD)
+    for k in range(20):  # sparse gold dust
+        dx = (k * 101 + scene_i * 61 + t * (5 + k % 5)) % 740 - 10
+        dy = (k * 157 + scene_i * 83) % 1160 + 50 + 12 * math.sin(t + k)
+        c.ellipse(dx, dy, 2.0, 2.0, (244, 210, 140, 80))
+
 def make_generated_scene(dest, kind, duration, work, scene_i, seed=0):
     """Render one original animated scene: lip-sync from the real voice
     envelope, topic backdrop, and a slow cinematic camera drift/push."""
     global _SPEECH
     _SPEECH = _voice_envelope(work, scene_i, duration)
     frames = max(30, int(math.ceil(duration * 30)))  # 30fps smooth motion
-    label = _GENERATED_LABELS.get(kind)
+    label = None  # night style: Arabic line sits at the top
 
     def encode(with_text):
         # Camera: gentle push-in + lateral drift over the oversampled
@@ -1503,12 +2257,12 @@ def make_generated_scene(dest, kind, duration, work, scene_i, seed=0):
         # multi-scene video never looks like one frozen scene repeated.
         drift = (30, -26, 18, -34, 24, -18)[scene_i % 6]
         zoom = (0.045, 0.07, 0.03, 0.06, 0.05, 0.08)[scene_i % 6]
-        grade = ("eq=saturation=1.10:contrast=1.04",
-                 "eq=saturation=1.18:contrast=1.06:brightness=0.015",
-                 "colorbalance=rs=0.06:gs=0.02:bs=-0.05,eq=saturation=1.08",
-                 "colorbalance=rs=-0.03:bs=0.07,eq=saturation=1.14",
-                 "eq=saturation=1.05:contrast=1.08",
-                 "colorbalance=rs=0.08:bs=-0.08,eq=saturation=1.12")[scene_i % 6]
+        grade = ("eq=saturation=0.96:contrast=1.04",
+                 "eq=saturation=1.02:contrast=1.05:brightness=0.008",
+                 "colorbalance=rs=0.04:gs=0.01:bs=-0.04,eq=saturation=0.98",
+                 "colorbalance=rs=-0.02:bs=0.05,eq=saturation=1.0",
+                 "eq=saturation=0.94:contrast=1.06",
+                 "colorbalance=rs=0.05:bs=-0.05,eq=saturation=0.99")[scene_i % 6]
         vf = (f"scale=864:1536:flags=lanczos,"
               f"crop=792:1408:x='36+{drift}*sin(t*0.55+{scene_i})'"
               f":y='64-34*t/{duration:.3f}',"
@@ -1528,26 +2282,16 @@ def make_generated_scene(dest, kind, duration, work, scene_i, seed=0):
              "-vf", vf, "-c:v", "libx264", "-preset", "veryfast",
              "-crf", "18", "-an", dest],
             stdin=subprocess.PIPE, stderr=subprocess.PIPE)
-        canvas = _Canvas((168, 224, 248), (240, 250, 240))
+        canvas = _Canvas((24, 30, 56), (46, 60, 70))
         try:
             for f in range(frames):
                 t = f / 30.0
                 canvas.frame()
-                if kind in ("market", "presenter", "sea", "city"):
-                    _draw_sky(canvas, t,
-                              ground_y=1072 if kind != "market" else 1086,
-                              ground=(96, 176, 96) if kind != "market"
-                              else (214, 186, 140))
-                if kind == "market":
-                    _draw_market(canvas, t)
-                elif kind == "presenter":
-                    _draw_presenter(canvas, t, with_phone=True)
-                elif kind == "character":
-                    _draw_backdrop(canvas, t, kind)
-                    _draw_generic(canvas, t)
-                else:
-                    _draw_backdrop(canvas, t, kind)
-                    _draw_presenter(canvas, t, with_phone=False)
+                # Khaled 2026-12-29: every AZVIRA video in the night
+                # escalator cartoon style of his reference clip.
+                # Khaled 2026-12-29 v2: professional style, normal
+                # character, small simple reference hand.
+                _draw_night_scene_pro(canvas, t, kind, scene_i)
                 # Soft light sweep + vignette-ish edge shading.
                 sweep = (t * 260 + scene_i * 180) % 1100 - 190
                 canvas.polygon([(sweep, 0), (sweep + 130, 0),
@@ -1659,7 +2403,7 @@ async def _tts_segment(text, out, voice, scene_i, seg_i):
     elif any(w in text for w in ("حزين", "للأسف", "مشكلة", "خسارة", "تعب")):
         kwargs.update(rate=f"{-8 + drift:+d}%", pitch="-3Hz", volume="-2%")
     elif any(w in text for w in ("بسرعة", "دلوقتي", "حالا", "مهم", "انتبه")):
-        kwargs.update(rate=f"{-4 + drift:+d}%", pitch="0Hz", volume="+2%")
+        kwargs.update(rate=f"{-4 + drift:+d}%", pitch="+0Hz", volume="+2%")
     elif seg_i == 0:
         kwargs.update(rate=f"{-6 + drift:+d}%", pitch="-1Hz", volume="+0%")
     else:
@@ -1879,8 +2623,8 @@ def make_subs(title, texts, starts, voice_durs, work, total=0):
     head = ("[Script Info]\nTitle: AZVIRA\nScriptType: v4.00+\nPlayResX: 720\nPlayResY: 1280\n"
             "WrapStyle: 0\nScaledBorderAndShadow: yes\n\n[V4+ Styles]\n"
             "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
-            "Style: Default,Noto Sans Arabic,56,&H0000E5FF,&H00FFFFFF,&H00101010,&H90000000,-1,0,0,0,100,100,0,0,3,14,0,2,40,40,170,1\n"
-            "Style: Title,Noto Sans Arabic,86,&H00FFFFFF,&H00FFFFFF,&H00101010,&H90000000,-1,0,0,0,100,100,0,0,3,16,0,8,36,36,96,1\n"
+            "Style: Default,Noto Sans Arabic,54,&H0040C8F0,&H00FFFFFF,&H00141A2E,&H60000000,-1,0,0,0,100,100,0,0,1,3,1,8,44,44,150,1\n"
+            "Style: Title,Noto Sans Arabic,60,&H0040C8F0,&H0040C8F0,&H00141A2E,&H60000000,-1,0,0,0,100,100,0,0,1,3,1,8,40,40,58,1\n"
             "Style: End,Noto Sans Arabic,64,&H00FFFFFF,&H00FFFFFF,&H00101010,&H90000000,-1,0,0,0,100,100,0,0,3,16,0,5,36,36,0,1\n\n"
             "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n")
     # No duplicate title card when the title is the first spoken line
@@ -2146,8 +2890,8 @@ def main():
             inputs += ["-stream_loop", "-1", "-ss", "0",
                        "-t", f"{scene_durs[i]:.3f}", "-i", clip]
             fc.append(f"[{i}:v]fps=30,scale=720:1280:flags=lanczos,"
-                      "eq=saturation=1.12:contrast=1.05:brightness=0.01,"
-                      "curves=all='0/0 0.25/0.23 0.75/0.78 1/1',"
+                      "eq=saturation=1.0:contrast=1.04:brightness=0.005,"
+                      "curves=all='0/0 0.25/0.24 0.75/0.77 1/1',"
                       "unsharp=5:5:0.5:5:5:0.0,noise=alls=2:allf=t,"
                       "vignette=PI/5,setsar=1,format=yuv420p"
                       f"[v{i}]")
