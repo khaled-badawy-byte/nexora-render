@@ -857,8 +857,10 @@ def _draw_hand(c, hx, hy, t, skin=(242, 194, 155), side=-1, scale=1.0,
         sway = (6 * math.sin(t * 5.2 + k * 0.7) * wave)
         tip_x = fx + side * (-6 + k * 4) * sc + sway
         tip_y = hy - (24 + ln) * sc
-        if pointing and k > 0:          # folded fingers when pointing
-            tip_x, tip_y = fx + side * 4 * sc, hy - 30 * sc
+        if pointing and k == 0:         # index extended toward target
+            tip_x, tip_y = fx + side * 34 * sc, hy - 44 * sc
+        elif pointing:                  # other fingers curled, still visible
+            tip_x, tip_y = fx + side * 6 * sc, hy - 34 * sc
         c.line(fx, hy - 20 * sc, tip_x, tip_y, 10 * sc, skin)
         c.ellipse((fx + tip_x) / 2, (hy - 20 * sc + tip_y) / 2,
                   5.5 * sc, 5.5 * sc, shade)          # knuckle
