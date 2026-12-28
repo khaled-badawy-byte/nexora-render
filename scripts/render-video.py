@@ -73,14 +73,16 @@ XFADE = 0.55
 # natural speed — no atempo speedup (it thinned the voice) — then a
 # broadcast chain: highpass, presence EQ, gentle compression, loudnorm.
 ATEMPO = 1.0
-VOICE_CHAIN = ("afftdn=nf=-25,highpass=f=65,equalizer=f=180:width_type=o:width=1:g=1.8,"
-               "equalizer=f=450:width_type=o:width=1.4:g=-1.2,"
-               "equalizer=f=3200:width_type=o:width=1:g=2.2,"
-               "equalizer=f=6800:width_type=o:width=1:g=1.2,"
-               "equalizer=f=8200:width_type=o:width=1.2:g=-1.6,"
-               "deesser=i=0.35:m=0.5:f=0.5,speechnorm=e=4:r=0.0001:l=1,"
-               "acompressor=threshold=-19dB:ratio=2.6:attack=6:release=220,"
-               "loudnorm=I=-14:TP=-1.2:LRA=8,volume=1.15,alimiter=limit=0.89")
+# v3: matched to Muse reference (calm, warm, mean -20.6dB): gentler
+# presence, softer compression, quieter loudnorm, no loud broadcast push.
+VOICE_CHAIN = ("afftdn=nf=-28,highpass=f=60,equalizer=f=160:width_type=o:width=1:g=2.2,"
+               "equalizer=f=420:width_type=o:width=1.4:g=-0.8,"
+               "equalizer=f=3000:width_type=o:width=1:g=1.2,"
+               "equalizer=f=6500:width_type=o:width=1:g=0.6,"
+               "equalizer=f=8200:width_type=o:width=1.2:g=-2.0,"
+               "deesser=i=0.3:m=0.5:f=0.5,speechnorm=e=3:r=0.0001:l=1,"
+               "acompressor=threshold=-20dB:ratio=2.0:attack=10:release=280,"
+               "loudnorm=I=-16.5:TP=-1.5:LRA=9,volume=0.72,alimiter=limit=0.89")
 _LOCALE_VOICES = {
     "ar-EG": ["ar-EG-ShakirNeural", "ar-EG-SalmaNeural"],
     "ar-SA": ["ar-SA-HamedNeural", "ar-SA-ZariyahNeural"],
@@ -1434,7 +1436,7 @@ def _humanize_tts_text(text):
     untouched, so speech still matches the burned subtitles exactly;
     commas just tell the neural voice where a human would breathe."""
     words = text.split()
-    if len(words) <= 9:
+    if len(words) <= 7:
         return text
     out, since_pause = [], 0
     joiners = {"و", "بس", "عشان", "يعني", "وكمان", "وبعدين", "لكن", "أو"}
@@ -1442,7 +1444,7 @@ def _humanize_tts_text(text):
         out.append(w)
         since_pause += 1
         nxt = words[i + 1] if i + 1 < len(words) else ""
-        if (since_pause >= 7 and nxt in joiners
+        if (since_pause >= 5 and nxt in joiners
                 and not w.endswith(("،", ".", "؟", "!", ":"))):
             out[-1] = w + "،"
             since_pause = 0
@@ -1455,13 +1457,13 @@ def _voice_segments(text):
     segs = []
     for part in parts:
         words = part.split()
-        if len(words) <= 14:
+        if len(words) <= 11:
             if part: segs.append(part)
             continue
         buf = []
         for w in words:
             buf.append(w)
-            if len(buf) >= 9 and w.endswith(('،', ':', '؛')):
+            if len(buf) >= 7 and w.endswith(('،', ':', '؛')):
                 segs.append(' '.join(buf)); buf = []
         if buf: segs.append(' '.join(buf))
     return segs or [str(text or '')]
@@ -1498,17 +1500,21 @@ async def _tts_segment(text, out, voice, scene_i, seg_i):
     kwargs = {"proxy": proxy} if proxy else {}
     drift = (-1, 0, 1, 0)[(scene_i + seg_i) % 4]
     tail = text.strip()
+    # Emotion-aware human prosody: tone follows meaning, words untouched.
+    # v3 Muse-matched: calm base -7% rate, -2Hz pitch, soft volume;
+    # emotion moves only a little around that calm centre.
     if tail.endswith(("؟", "?")):
-        kwargs.update(rate=f"{-1 + drift:+d}%", pitch="+4Hz")
-    elif tail.endswith("!"):
-        kwargs.update(rate=f"{1 + drift:+d}%", pitch="+3Hz")
-    elif any(w in text for w in ("يلا", "بسرعة", "دلوقتي", "حالا")):
-        kwargs.update(rate=f"{0 + drift:+d}%", pitch="+2Hz")
+        kwargs.update(rate=f"{-6 + drift:+d}%", pitch="+1Hz", volume="+2%")
+    elif tail.endswith("!") or any(w in text for w in ("مبروك", "رائع", "جميل", "ممتاز", "يلا")):
+        kwargs.update(rate=f"{-4 + drift:+d}%", pitch="0Hz", volume="+4%")
+    elif any(w in text for w in ("حزين", "للأسف", "مشكلة", "خسارة", "تعب")):
+        kwargs.update(rate=f"{-10 + drift:+d}%", pitch="-4Hz", volume="-2%")
+    elif any(w in text for w in ("بسرعة", "دلوقتي", "حالا", "مهم", "انتبه")):
+        kwargs.update(rate=f"{-5 + drift:+d}%", pitch="-1Hz", volume="+4%")
     elif seg_i == 0:
-        kwargs.update(rate=f"{-3 + drift:+d}%", pitch=f"{drift:+d}Hz")
+        kwargs.update(rate=f"{-8 + drift:+d}%", pitch="-2Hz", volume="+2%")
     else:
-        kwargs.update(rate=f"{-2 + drift:+d}%", pitch=f"{drift:+d}Hz")
-    kwargs["volume"] = "+6%"
+        kwargs.update(rate=f"{-7 + drift:+d}%", pitch=f"{-2 + drift:+d}Hz", volume="+2%")
     kwargs["boundary"] = "WordBoundary"
     timings = []
     with open(out, "wb") as fh:
@@ -1540,7 +1546,7 @@ async def tts_one(text, out, voice, scene_i=0):
         for i, seg in enumerate(segs):
             raw = f"{work}/seg{i}.mp3"; wav = f"{work}/seg{i}.wav"
             seg_timings = await _tts_segment(seg, raw, voice, scene_i, i)
-            pause = 0.34 if seg.strip().endswith(('؟', '?', '!')) else 0.24
+            pause = 0.55 if seg.strip().endswith(('؟', '?')) else 0.45 if seg.strip().endswith('!') else 0.38
             if i == len(segs) - 1: pause = 0.05
             run(["ffmpeg", "-v", "error", "-y", "-i", raw, "-af",
                  f"apad=pad_dur={pause}", "-ar", "48000",
