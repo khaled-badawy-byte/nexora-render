@@ -76,6 +76,10 @@ jobs:
       - name: Render MP4
         env:
           PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
+          # Optional licensed-fallback keys; empty when unset, the
+          # renderer then skips that provider (Wikimedia needs no key).
+          PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
+          OPENVERSE_ACCESS_TOKEN: ${{ secrets.OPENVERSE_ACCESS_TOKEN }}
         run: python3 scripts/render-video.py /tmp/package.json /tmp/zafi-video.mp4 /tmp/zafi-render
       - name: Probe result
         run: |
@@ -85,10 +89,27 @@ jobs:
           RENDER_CALLBACK_SECRET: ${{ secrets.RENDER_CALLBACK_SECRET }}
           VIDEO_ID: ${{ inputs.video_id }}
         run: |
+          # Honest scene source from the renderer sidecar
+          # (/tmp/zafi-render/source.json): forwarded so the Worker
+          # caption can say real / licensed-web / generated-local /
+          # mixed. Missing sidecar = old behavior, fields omitted.
+          SOURCE_ARGS=()
+          if [ -f /tmp/zafi-render/source.json ]; then
+            python3 - <<'PY'
+          import json
+          data = json.load(open('/tmp/zafi-render/source.json', encoding='utf-8'))
+          open('/tmp/source_kind.txt', 'w', encoding='utf-8').write(str(data.get('source_kind') or ''))
+          open('/tmp/source_summary.txt', 'w', encoding='utf-8').write(
+              json.dumps(data.get('source_summary') or {}, ensure_ascii=False))
+          print('source_kind:', data.get('source_kind'))
+          PY
+            SOURCE_ARGS=(-F "source_kind=</tmp/source_kind.txt" -F "source_summary=</tmp/source_summary.txt")
+          fi
           curl -sS -f -X POST "https://zafi.khaledhany2510.workers.dev/api/video/render-callback" \
             -H "x-render-secret: $RENDER_CALLBACK_SECRET" \
             -F "file=@/tmp/zafi-video.mp4;type=video/mp4" \
-            -F "chat_id=$CHAT_ID" -F "video_id=$VIDEO_ID" -F "title=$TITLE" -F "status=done"
+            -F "chat_id=$CHAT_ID" -F "video_id=$VIDEO_ID" -F "title=$TITLE" -F "status=done" \
+            "${SOURCE_ARGS[@]}"
       - name: Report failure to ZAFI Worker
         if: failure() && env.CHAT_ID != ''
         env:

@@ -11,8 +11,13 @@ Usage: render-video.py package.json output.mp4 [workdir]
 Package: {"title": "...", "idea": "...", "voiceMode": "auto|male|female|own",
 "scenes": [{"text": "..."}]}. For voiceMode=own the user's voice note path
 comes from env NEXORA_USER_VOICE and is split across scenes by text length.
+Fallback chain per scene: matched Pexels search/library -> documented
+licensed search (Pixabay/Wikimedia/Openverse, optional env keys) ->
+original local animated graphic scene. The honest per-scene source is
+written to <work>/source.json and printed as SOURCE_KIND=... for the
+workflow to forward as source_kind/source_summary.
 """
-import asyncio, base64, hashlib, json, math, os, re, ssl, subprocess, sys, unicodedata, urllib.parse, urllib.request, wave
+import asyncio, base64, hashlib, json, math, os, re, ssl, subprocess, sys, time, unicodedata, urllib.parse, urllib.request, wave
 
 # Curated REAL Pexels video clips (IDs verified on pexels.com search
 # 2026-12-25): (pexels_id, topic, start_sec, crop_x). People actually
@@ -322,6 +327,709 @@ def pexels_search_clip(plan, dest, seed_i=0, used_vids=None, scene_dur=6.0):
           f"score={score:.1f} slug={slug} start={start}", flush=True)
     _download(file_info["link"], dest)
     return dest, video.get("id"), start
+
+# ---------------------------------------------------------------------------
+# Fallback chain (additive, 2026-12-28): matched Pexels search/library first
+# exactly as before; only when nothing matches do we widen to documented
+# licensed sources (Pixabay / Wikimedia Commons / Openverse), and only when
+# those also have no semantically verified match do we generate an original
+# local animated graphic scene instead of refusing with BrollNoMatch.
+# Every scene records where it came from; the honest aggregate is written
+# to <work>/source.json (and <output>.source.json) and printed as
+# SOURCE_KIND=/SOURCE_SUMMARY_JSON= lines for the render workflow, which
+# forwards source_kind/source_summary to the Worker caption.
+# Kill switches (restore the old refuse-on-no-match behavior):
+#   ZAFI_LICENSED_SEARCH=0   skip Pixabay/Wikimedia/Openverse
+#   ZAFI_GENERATED_FALLBACK=0  skip the generated scene (BrollNoMatch again)
+# Optional keys (never required, never logged):
+#   PIXABAY_API_KEY, OPENVERSE_ACCESS_TOKEN
+# ---------------------------------------------------------------------------
+
+def _env_off(name):
+    return str(os.environ.get(name) or "").strip().lower() in ("0", "off", "no", "false")
+
+def aggregate_source_kind(records):
+    kinds = {r.get("kind") for r in records if r.get("kind")}
+    if len(kinds) == 1:
+        return kinds.pop()
+    if not kinds:
+        return "real-pexels"
+    return "mixed"
+
+def write_source_sidecar(work, out, records):
+    kind = aggregate_source_kind(records)
+    seen, sources = set(), []
+    for r in records:
+        key = (r.get("provider"), r.get("attribution"))
+        if key in seen:
+            continue
+        seen.add(key)
+        sources.append({"kind": r.get("kind"), "provider": r.get("provider"),
+                        "attribution": r.get("attribution"),
+                        "license": r.get("license"), "url": r.get("url")})
+    summary = {"source_kind": kind, "sources": sources,
+               "scenes": records,
+               "counts": {k: sum(1 for r in records if r.get("kind") == k)
+                          for k in sorted({r.get("kind") for r in records})}}
+    payload = {"source_kind": kind, "source_summary": summary}
+    for path in (f"{work}/source.json", f"{out}.source.json"):
+        try:
+            os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+            open(path, "w", encoding="utf-8").write(
+                json.dumps(payload, ensure_ascii=False, indent=1))
+        except Exception as e:
+            print("source sidecar write failed", path, e)
+    print(f"SOURCE_KIND={kind}", flush=True)
+    print("SOURCE_SUMMARY_JSON=" + json.dumps(summary, ensure_ascii=False),
+          flush=True)
+    return kind, summary
+
+def _download_any(url, dest, min_bytes=20000, timeout=120, max_bytes=90000000):
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 ZAFI-Renderer"})
+    total = 0
+    with urllib.request.urlopen(req, timeout=timeout) as r, open(dest, "wb") as f:
+        while True:
+            chunk = r.read(1 << 20)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                raise RuntimeError(f"download exceeds {max_bytes} bytes cap")
+            f.write(chunk)
+    if os.path.getsize(dest) < min_bytes:
+        raise RuntimeError(f"download too small ({os.path.getsize(dest)} bytes)")
+    return dest
+
+def _probe_video(path):
+    out = subprocess.check_output(
+        ["ffprobe", "-v", "error", "-select_streams", "v:0",
+         "-show_entries", "stream=width,height", "-show_entries",
+         "format=duration", "-of", "json", path], text=True)
+    data = json.loads(out)
+    stream = (data.get("streams") or [{}])[0]
+    return (int(stream.get("width") or 0), int(stream.get("height") or 0),
+            float((data.get("format") or {}).get("duration") or 0))
+
+def _strip_html(value):
+    return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", str(value or ""))).strip()
+
+def _licensed_queries(plan):
+    queries = [q for q in (plan.get("queries") or [plan.get("query")]) if q][:3]
+    # One broader keyword query from the required groups, for catalogs
+    # whose search ANDs every word (Wikimedia Commons especially).
+    keywords = []
+    for group in plan.get("required") or []:
+        if group:
+            keywords.append(str(group[0]))
+    broad = " ".join(keywords[:3]).strip()
+    if broad and broad not in queries:
+        queries.append(broad)
+    return queries[:4]
+
+def _pixabay_candidates(plan, scene_dur):
+    """Pixabay Videos API (Pixabay Content License). Key optional."""
+    key = os.environ.get("PIXABAY_API_KEY")
+    if not key:
+        print("licensed: Pixabay skipped (no PIXABAY_API_KEY)")
+        return []
+    found = []
+    for query in _licensed_queries(plan)[:3]:
+        url = ("https://pixabay.com/api/videos/?per_page=20&safesearch=true&q="
+               + urllib.parse.quote(query) + "&key=" + urllib.parse.quote(key))
+        req = urllib.request.Request(url, headers={"User-Agent": "ZAFI-Renderer"})
+        with urllib.request.urlopen(req, timeout=30) as r:
+            data = json.load(r)
+        for hit in data.get("hits") or []:
+            verdict = score_broll_candidate(hit.get("tags") or "", plan)
+            if not verdict["accepted"]:
+                continue
+            variants = [v for v in (hit.get("videos") or {}).values()
+                        if v.get("url") and (v.get("height") or 0) >= 360]
+            if not variants:
+                continue
+            variants.sort(key=lambda v: abs((v.get("height") or 0) - 1080))
+            v = variants[0]
+            score = verdict["score"] + (2 if (hit.get("duration") or 0) >= scene_dur else 0)
+            if (v.get("height") or 0) > (v.get("width") or 0):
+                score += 3
+            found.append({"score": score, "provider": "pixabay",
+                          "key": f"pixabay:{hit.get('id')}", "url": v["url"],
+                          "page": hit.get("pageURL"), "is_image": False,
+                          "license": "Pixabay Content License",
+                          "attribution": f"Pixabay — {hit.get('user') or 'Pixabay'} "
+                                         "(Pixabay Content License)"})
+    return found
+
+# Only licenses we can document and reuse with attribution; NC/ND/GFDL-only
+# material is rejected even when it matches semantically.
+_WIKIMEDIA_LICENSE_OK = re.compile(
+    r"^(cc0|public domain|cc by(?!-nc|-nd)( \d\.\d)?|cc by-sa( \d\.\d)?)$", re.I)
+
+def _wikimedia_candidates(plan, scene_dur):
+    """Wikimedia Commons video search (no key). License checked per file."""
+    found = []
+    for query in _licensed_queries(plan):
+        params = {"action": "query", "format": "json", "generator": "search",
+                  "gsrnamespace": "6", "gsrlimit": "20",
+                  "gsrsearch": "filetype:video " + query,
+                  "prop": "videoinfo|categories", "cllimit": "20",
+                  "viprop": "url|mime|size|extmetadata|derivatives"}
+        url = ("https://commons.wikimedia.org/w/api.php?"
+               + urllib.parse.urlencode(params))
+        data = {}
+        for attempt in range(2):
+            req = urllib.request.Request(url, headers={
+                "User-Agent": "ZAFI-Renderer/1.0 (licensed B-roll fallback)"})
+            with urllib.request.urlopen(req, timeout=30) as r:
+                data = json.load(r)
+            # Commons search intermittently answers HTTP 200 with a
+            # cirrussearch-too-busy error and no pages; retry once.
+            if not data.get("error"):
+                break
+            print(f"licensed wikimedia search busy ({data['error'].get('code')}); "
+                  f"retry {attempt + 1}/2")
+            time.sleep(3)
+        pages = ((data.get("query") or {}).get("pages") or {}).values()
+        for page in pages:
+            info = (page.get("videoinfo") or page.get("imageinfo") or [{}])[0]
+            meta = info.get("extmetadata") or {}
+            license_name = _strip_html((meta.get("LicenseShortName") or {}).get("value"))
+            if not _WIKIMEDIA_LICENSE_OK.match(license_name or ""):
+                continue
+            title = str(page.get("title") or "").replace("File:", "")
+            cats = " ".join(str(c.get("title") or "").replace("Category:", "")
+                            for c in page.get("categories") or [])
+            # Title+categories only: Commons descriptions are long
+            # boilerplate that mentions unrelated words (a talking-head
+            # clip whose description mentions phones is not phone B-roll).
+            verdict = score_broll_candidate(f"{title} {cats}", plan)
+            if not verdict["accepted"]:
+                continue
+            # Prefer a transcoded MP4/WebM derivative near 720p; fall back
+            # to the original file (ffmpeg decodes webm/ogv).
+            options = []
+            for d in info.get("derivatives") or []:
+                if d.get("src") and (d.get("height") or 0) >= 360 and \
+                        str(d.get("type") or "").startswith("video/"):
+                    # AV1 derivatives decode slowly on the free runner.
+                    av1_penalty = 120 if "av1" in str(d.get("type") or "") else 0
+                    options.append((abs((d.get("height") or 0) - 720) + av1_penalty,
+                                    d["src"],
+                                    d.get("width") or 0, d.get("height") or 0))
+            if info.get("url") and min(info.get("width") or 0,
+                                       info.get("height") or 0) >= 240:
+                options.append((abs((info.get("height") or 0) - 720) + 50,
+                                info["url"], info.get("width") or 0,
+                                info.get("height") or 0))
+            if not options:
+                continue
+            options.sort()
+            _, file_url, width, height = options[0]
+            artist = _strip_html((meta.get("Artist") or {}).get("value"))[:60]
+            score = verdict["score"] + (3 if height > width else 0)
+            found.append({"score": score, "provider": "wikimedia",
+                          "key": f"wikimedia:{page.get('pageid')}",
+                          "url": file_url,
+                          "page": info.get("descriptionurl"),
+                          "is_image": False, "license": license_name,
+                          "attribution": "Wikimedia Commons — "
+                                         + (f"{artist} — " if artist else "")
+                                         + f"{license_name} — {title[:70]}"})
+    return found
+
+def _openverse_candidates(plan, scene_dur):
+    """Openverse images (CC0/PDM/CC BY/CC BY-SA only). Token optional;
+    anonymous use is rate-limited, so failures simply skip the provider."""
+    found = []
+    headers = {"User-Agent": "ZAFI-Renderer/1.0 (licensed B-roll fallback)"}
+    token = os.environ.get("OPENVERSE_ACCESS_TOKEN")
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    for query in _licensed_queries(plan)[:2]:
+        url = ("https://api.openverse.org/v1/images/?page_size=20"
+               "&license_type=all&filter_dead=false&q="
+               + urllib.parse.quote(query))
+        req = urllib.request.Request(url, headers=headers)
+        with urllib.request.urlopen(req, timeout=30) as r:
+            data = json.load(r)
+        for hit in data.get("results") or []:
+            license_name = str(hit.get("license") or "").lower()
+            if license_name not in ("cc0", "pdm", "by", "by-sa"):
+                continue
+            if (hit.get("width") or 0) < 720 or (hit.get("height") or 0) < 480:
+                continue
+            tags = " ".join(str(t.get("name") or "") for t in hit.get("tags") or [])
+            verdict = score_broll_candidate(f"{hit.get('title') or ''} {tags}", plan)
+            if not verdict["accepted"]:
+                continue
+            version = hit.get("license_version") or ""
+            label = ("CC0" if license_name == "cc0" else
+                     "Public Domain Mark" if license_name == "pdm" else
+                     f"CC {license_name.upper()} {version}".strip())
+            found.append({"score": verdict["score"] - 4,  # still < real video
+                          "provider": "openverse",
+                          "key": f"openverse:{hit.get('id')}",
+                          "url": hit.get("url"),
+                          "page": hit.get("foreign_landing_url"),
+                          "is_image": True, "license": label,
+                          "attribution": "Openverse — "
+                                         + (f"{hit.get('creator')} — "
+                                            if hit.get("creator") else "")
+                                         + f"{label} — {str(hit.get('title') or '')[:70]}"})
+    return found
+
+def _still_to_clip(image_path, dest, duration):
+    """Licensed still -> slow-pan clip, honestly labeled in the summary."""
+    frames = max(30, int(duration * 30))
+    run(["ffmpeg", "-v", "error", "-y", "-loop", "1", "-i", image_path,
+         "-vf", "scale=1440:2560:force_original_aspect_ratio=increase,"
+                "crop=1440:2560,"
+                f"zoompan=z='min(1+0.0012*on,1.18)':x='iw/2-(iw/zoom/2)':"
+                f"y='ih/2-(ih/zoom/2)':d={frames}:s=720x1280:fps=30,"
+                "format=yuv420p",
+         "-t", f"{duration:.3f}", "-c:v", "libx264", "-preset", "veryfast",
+         "-crf", "20", dest])
+    return dest
+
+def licensed_search_clip(plan, dest, work, scene_i, used_keys, scene_dur):
+    """Broader licensed search. Returns (clip_path, record) or None.
+
+    Same semantic gate as Pexels: only candidates whose documented
+    metadata matches every required group (and no avoided term) are
+    used — refusing random scenes applies here too. Provider failures
+    (rate limits, network, missing optional keys) skip that provider.
+    """
+    if _env_off("ZAFI_LICENSED_SEARCH"):
+        print("licensed search disabled by ZAFI_LICENSED_SEARCH")
+        return None
+    if not plan or not plan.get("specific"):
+        print("licensed search skipped: no specific concept to verify")
+        return None
+    candidates = []
+    for name, fn in (("pixabay", _pixabay_candidates),
+                     ("wikimedia", _wikimedia_candidates),
+                     ("openverse", _openverse_candidates)):
+        try:
+            got = fn(plan, scene_dur)
+            print(f"licensed {name}: {len(got)} verified match(es) "
+                  f"for '{plan.get('query')}'")
+            candidates += got
+        except Exception as e:
+            print(f"licensed {name} unavailable ({type(e).__name__}: {e}); skipping")
+    candidates = [c for c in candidates if c["key"] not in used_keys] or candidates
+    candidates.sort(key=lambda c: c["score"], reverse=True)
+    for cand in candidates[:4]:
+        try:
+            if cand["is_image"]:
+                raw = f"{work}/licensed-scene{scene_i}.img"
+                _download_any(cand["url"], raw, min_bytes=20000)
+                head = open(raw, "rb").read(12)
+                if not (head[:3] == b"\xff\xd8\xff" or
+                        head[:8] == b"\x89PNG\r\n\x1a\n" or
+                        head[4:8] == b"ftyp" or head[:4] == b"RIFF"):
+                    raise RuntimeError("licensed image has unknown format")
+                _still_to_clip(raw, dest, scene_dur)
+                detail = "صورة مرخصة متحركة ببطء، مش فيديو أصلي"
+            else:
+                _download_any(cand["url"], dest, min_bytes=100000)
+                width, height, seconds = _probe_video(dest)
+                if width < 240 or height < 240 or seconds < 2:
+                    raise RuntimeError(f"licensed clip unusable {width}x{height} {seconds:.1f}s")
+                detail = f"فيديو مرخص {width}x{height}"
+            used_keys.add(cand["key"])
+            print(f"scene {scene_i+1}: licensed {cand['provider']} "
+                  f"score={cand['score']:.1f} license={cand['license']} "
+                  f"page={cand.get('page')}")
+            return dest, {"scene": scene_i + 1, "kind": "licensed-web",
+                          "provider": cand["provider"], "detail": detail,
+                          "attribution": cand["attribution"],
+                          "license": cand["license"], "url": cand.get("page")}
+        except Exception as e:
+            print(f"licensed candidate {cand['key']} failed ({e}); next")
+    return None
+
+# ---------------------------------------------------------------------------
+# Original local animated graphic scene (last fallback, zero cost).
+# Frames are drawn from scratch with the Python standard library only
+# (no image assets, no downloads, no extra dependency on the runner)
+# and encoded/moved through ffmpeg, which also burns the Arabic sign
+# text with drawtext. It is honestly reported as generated-local:
+# a drawn character that waves/points/talks, never passed off as a
+# real person or real footage.
+# ---------------------------------------------------------------------------
+
+class _Canvas:
+    """Tiny span-fill rasterizer on a 720x1280 logical stage,
+    supersampled x1.5 so ffmpeg's downscale anti-aliases the shapes."""
+
+    def __init__(self, top, bottom, scale=1.5):
+        self.s = scale
+        self.w, self.h = int(720 * scale), int(1280 * scale)
+        base = bytearray(self.w * self.h * 3)
+        for y in range(self.h):
+            f = y / max(1, self.h - 1)
+            row = bytes(int(top[i] + (bottom[i] - top[i]) * f) for i in range(3))
+            base[y * self.w * 3:(y + 1) * self.w * 3] = row * self.w
+        self.base = bytes(base)
+        self.buf = bytearray(self.base)
+
+    def frame(self):
+        self.buf = bytearray(self.base)
+        return self
+
+    def _span(self, y, x0, x1, color):
+        if y < 0 or y >= self.h:
+            return
+        x0, x1 = max(0, int(x0)), min(self.w, int(x1))
+        if x1 <= x0:
+            return
+        off = (y * self.w + x0) * 3
+        self.buf[off:off + (x1 - x0) * 3] = bytes(color) * (x1 - x0)
+
+    def rect(self, x, y, w, h, color):
+        for yy in range(int(y * self.s), int((y + h) * self.s)):
+            self._span(yy, x * self.s, (x + w) * self.s, color)
+
+    def ellipse(self, cx, cy, rx, ry, color):
+        for yy in range(int((cy - ry) * self.s), int((cy + ry) * self.s) + 1):
+            dy = (yy / self.s - cy) / max(1.0, ry)
+            if abs(dy) >= 1:
+                continue
+            dx = rx * math.sqrt(1 - dy * dy)
+            self._span(yy, (cx - dx) * self.s, (cx + dx) * self.s, color)
+
+    def polygon(self, points, color):
+        ys = [p[1] for p in points]
+        for yy in range(int(min(ys) * self.s), int(max(ys) * self.s) + 1):
+            y = yy / self.s
+            xs = []
+            for (x1, y1), (x2, y2) in zip(points, points[1:] + points[:1]):
+                if (y1 <= y < y2) or (y2 <= y < y1):
+                    xs.append(x1 + (y - y1) * (x2 - x1) / (y2 - y1))
+            xs.sort()
+            for a, b in zip(xs[::2], xs[1::2]):
+                self._span(yy, a * self.s, b * self.s, color)
+
+    def line(self, x1, y1, x2, y2, width, color):
+        length = max(1.0, math.hypot(x2 - x1, y2 - y1))
+        steps = int(length / 4) + 1
+        for i in range(steps + 1):
+            f = i / steps
+            self.ellipse(x1 + (x2 - x1) * f, y1 + (y2 - y1) * f,
+                         width / 2, width / 2, color)
+
+    def arc(self, cx, cy, rx, ry, a0, a1, width, color):
+        steps = 24
+        prev = None
+        for i in range(steps + 1):
+            a = a0 + (a1 - a0) * i / steps
+            p = (cx + rx * math.cos(a), cy + ry * math.sin(a))
+            if prev:
+                self.line(prev[0], prev[1], p[0], p[1], width, color)
+            prev = p
+
+def _draw_sky(c, t, ground_y=1080, ground=(86, 160, 90)):
+    # Sun with slowly rotating rays, drifting clouds, distant birds.
+    sx, sy = 612, 168
+    for k in range(8):
+        a = t * 0.25 + k * math.pi / 4
+        c.line(sx + 62 * math.cos(a), sy + 62 * math.sin(a),
+               sx + 88 * math.cos(a), sy + 88 * math.sin(a), 9, (255, 205, 66))
+    c.ellipse(sx, sy, 56, 56, (255, 214, 84))
+    c.ellipse(sx, sy, 46, 46, (255, 226, 120))
+    for i, (base_x, cy, s) in enumerate(((90, 150, 1.0), (330, 105, 0.75),
+                                         (520, 250, 0.6))):
+        cx = ((base_x + t * (14 + i * 5)) % 860) - 70
+        for dx, dy, rx, ry in ((0, 0, 62, 30), (-44, 8, 42, 22), (46, 8, 46, 24)):
+            c.ellipse(cx + dx * s, cy + dy * s, rx * s, ry * s, (255, 255, 255))
+    for i in range(3):
+        bx = ((140 + i * 170 + t * 42) % 820) - 50
+        by = 300 + i * 36 + 8 * math.sin(t * 2 + i)
+        flap = 10 + 7 * math.sin(t * 7 + i * 2)
+        c.arc(bx - 16, by, 17, flap, math.pi * 1.08, math.pi * 1.92, 5, (70, 90, 120))
+        c.arc(bx + 16, by, 17, flap, math.pi * 1.08, math.pi * 1.92, 5, (70, 90, 120))
+    c.rect(0, ground_y, 720, 1280 - ground_y, ground)
+    c.ellipse(120, ground_y + 26, 260, 42, tuple(min(255, v + 18) for v in ground))
+    c.ellipse(610, ground_y + 40, 280, 48, tuple(min(255, v + 12) for v in ground))
+
+def _draw_face(c, cx, cy, t, skin=(242, 194, 155), talking=True, scale=1.0):
+    s = scale
+    blink = (t % 3.1) > 2.94
+    for side in (-1, 1):
+        ex = cx + side * 40 * s
+        if blink:
+            c.line(ex - 13 * s, cy - 8 * s, ex + 13 * s, cy - 8 * s, 6 * s, (52, 36, 28))
+        else:
+            c.ellipse(ex, cy - 10 * s, 13 * s, 16 * s, (255, 255, 255))
+            c.ellipse(ex, cy - 8 * s, 7.5 * s, 10 * s, (52, 36, 28))
+            c.ellipse(ex + 3 * s, cy - 13 * s, 2.6 * s, 3.4 * s, (255, 255, 255))
+        c.arc(ex, cy - 30 * s, 17 * s, 10 * s, math.pi * 1.12, math.pi * 1.88,
+              6 * s, (74, 48, 34))
+        c.ellipse(cx + side * 66 * s, cy + 30 * s, 17 * s, 10 * s, (244, 154, 140))
+    c.line(cx, cy + 2 * s, cx - 5 * s, cy + 24 * s, 5 * s, (214, 158, 118))
+    open_h = (7 + 8 * abs(math.sin(t * 6.2))) if talking else 3
+    c.ellipse(cx, cy + 52 * s, 24 * s, open_h * s, (146, 58, 62))
+    if open_h > 8:
+        c.ellipse(cx, cy + (52 + open_h * 0.35) * s, 14 * s, open_h * 0.4 * s,
+                  (226, 120, 130))
+    c.arc(cx, cy + 40 * s, 30 * s, 20 * s, math.pi * 0.18, math.pi * 0.82,
+          5 * s, (146, 58, 62))
+
+def _draw_presenter(c, t, with_phone=True):
+    bob = 7 * math.sin(t * 2.1)
+    cx, head_y = (285 if with_phone else 360), 470 + bob
+    # Floating sparkles.
+    for i in range(9):
+        a = t * 0.7 + i * 2.4
+        px = 360 + 300 * math.cos(a + i)
+        py = 560 + 330 * math.sin(a * 1.3 + i * 1.7)
+        r = 5 + 4 * abs(math.sin(t * 2.6 + i))
+        c.polygon([(px, py - r * 2.2), (px + r, py), (px, py + r * 2.2),
+                   (px - r, py)], (255, 214, 84))
+    # Dress / body.
+    c.polygon([(cx - 118, 1120), (cx - 82, 650 + bob), (cx + 82, 650 + bob),
+               (cx + 118, 1120)], (18, 148, 152))
+    c.polygon([(cx - 82, 650 + bob), (cx + 82, 650 + bob), (cx + 96, 900),
+               (cx - 96, 900)], (22, 168, 170))
+    c.rect(cx - 96, 880, 192, 26, (255, 190, 66))
+    c.ellipse(cx, 664 + bob, 36, 18, (255, 190, 66))
+    # Waving left arm (viewer left), pointing right arm toward the phone.
+    shoulder_l = (cx - 84, 690 + bob)
+    elbow_l = (cx - 168, 620 + bob + 8 * math.sin(t * 3.4))
+    hand_l = (cx - 196 + 26 * math.sin(t * 5.2), 505 + bob)
+    c.line(*shoulder_l, *elbow_l, 46, (18, 148, 152))
+    c.line(*elbow_l, *hand_l, 34, (242, 194, 155))
+    c.ellipse(hand_l[0], hand_l[1], 27, 30, (242, 194, 155))
+    for k in range(4):
+        c.line(hand_l[0] - 16 + k * 11, hand_l[1] - 22,
+               hand_l[0] - 20 + k * 13 + 6 * math.sin(t * 5.2),
+               hand_l[1] - 52, 9, (242, 194, 155))
+    if with_phone:
+        shoulder_r = (cx + 84, 690 + bob)
+        elbow_r = (cx + 150, 790 + bob)
+        hand_r = (cx + 196, 700 + bob + 6 * math.sin(t * 2.1))
+        c.line(*shoulder_r, *elbow_r, 46, (18, 148, 152))
+        c.line(*elbow_r, *hand_r, 34, (242, 194, 155))
+        c.ellipse(hand_r[0], hand_r[1], 26, 28, (242, 194, 155))
+        c.line(hand_r[0] + 14, hand_r[1] - 8, hand_r[0] + 52,
+               hand_r[1] - 30, 13, (242, 194, 155))  # pointing finger
+    else:
+        c.line(cx + 84, 690 + bob, cx + 158, 830 + bob, 46, (18, 148, 152))
+        c.line(cx + 158, 830 + bob, cx + 178, 930 + bob, 34, (242, 194, 155))
+        c.ellipse(cx + 180, 946 + bob, 26, 28, (242, 194, 155))
+    # Neck, hair, head.
+    c.rect(cx - 26, head_y + 78, 52, 112, (232, 178, 138))
+    c.ellipse(cx, head_y - 6, 122, 138, (74, 48, 34))
+    c.ellipse(cx - 104, head_y + 92, 34, 104, (74, 48, 34))
+    c.ellipse(cx + 104, head_y + 92, 34, 104, (74, 48, 34))
+    c.ellipse(cx, head_y - 118, 52, 42, (74, 48, 34))  # bun
+    c.ellipse(cx, head_y + 8, 98, 112, (242, 194, 155))
+    c.polygon([(cx - 100, head_y - 34), (cx - 60, head_y - 104),
+               (cx + 30, head_y - 118), (cx + 100, head_y - 60),
+               (cx + 84, head_y - 6), (cx + 28, head_y - 62),
+               (cx - 46, head_y - 58), (cx - 88, head_y + 6)], (74, 48, 34))
+    for side in (-1, 1):
+        c.ellipse(cx + side * 102, head_y + 46, 10, 16, (255, 190, 66))
+    _draw_face(c, cx, head_y + 6, t)
+    if with_phone:
+        _draw_phone(c, t)
+        # Pointing hand redrawn over the phone edge so the gesture reads.
+        hand_r = (cx + 196, 700 + bob + 6 * math.sin(t * 2.1))
+        c.ellipse(hand_r[0], hand_r[1], 26, 28, (242, 194, 155))
+        c.line(hand_r[0] + 14, hand_r[1] - 8, hand_r[0] + 54,
+               hand_r[1] - 32, 13, (242, 194, 155))
+
+def _draw_phone(c, t):
+    bob = 10 * math.sin(t * 1.7)
+    x, y, w, h = 492, 392 + bob, 196, 404
+    c.rect(x - 8, y - 8, w + 16, h + 16, (30, 38, 52))
+    c.rect(x, y, w, h, (246, 250, 252))
+    c.rect(x, y, w, 86, (18, 148, 152))
+    c.ellipse(x + w / 2, y + 43, 60, 31, (255, 190, 66))
+    # Chat bubbles popping in one after another, then holding.
+    bubbles = [(0.25, True, 118), (1.05, False, 132), (1.85, True, 96)]
+    for start, mine, bw in bubbles:
+        f = min(1.0, max(0.0, (t - start) / 0.35))
+        if f <= 0:
+            continue
+        grow = 0.6 + 0.4 * f
+        bx = x + w - 18 - bw * grow if mine else x + 18
+        by = y + 118 + bubbles.index((start, mine, bw)) * 86
+        color = (190, 242, 226) if mine else (226, 236, 244)
+        c.rect(bx, by, bw * grow, 58 * grow, color)
+        for k in range(3):
+            c.rect(bx + 14, by + 13 + k * 15, (bw - 34 - k * 22) * grow, 7,
+                   (120, 150, 160))
+    # Typing dots + send button pulse.
+    for k in range(3):
+        r = 7 + 3 * abs(math.sin(t * 4 - k * 0.9))
+        c.ellipse(x + 42 + k * 30, y + h - 42, r, r, (18, 148, 152))
+    pulse = 26 + 4 * math.sin(t * 3.2)
+    c.ellipse(x + w - 44, y + h - 42, pulse, pulse, (255, 150, 60))
+    c.polygon([(x + w - 56, y + h - 54), (x + w - 30, y + h - 42),
+               (x + w - 56, y + h - 30)], (255, 255, 255))
+
+def _draw_market(c, t):
+    # Stall awning with stripes and scalloped edge.
+    for k in range(8):
+        x0 = 30 + k * 82.5
+        color = (214, 64, 64) if k % 2 == 0 else (252, 244, 226)
+        c.polygon([(x0, 300), (x0 + 82.5, 300), (x0 + 96, 196), (x0 + 14, 196)],
+                  color)
+        c.ellipse(x0 + 41, 302, 42, 24, color)
+    c.rect(56, 300, 16, 560, (120, 82, 52))
+    c.rect(648, 300, 16, 560, (120, 82, 52))
+    # Hanging price sign (Arabic text burned by ffmpeg drawtext).
+    sway = 4 * math.sin(t * 1.6)
+    c.line(252, 318, 252 + sway, 372, 6, (120, 82, 52))
+    c.line(468, 318, 468 + sway, 372, 6, (120, 82, 52))
+    c.rect(196 + sway, 372, 328, 104, (255, 248, 222))
+    c.rect(196 + sway, 372, 328, 12, (214, 64, 64))
+    c.rect(196 + sway, 464, 328, 12, (214, 64, 64))
+    bob = 6 * math.sin(t * 2.0)
+    cx, head_y = 300, 618 + bob
+    # Seller body behind the counter.
+    c.polygon([(cx - 128, 930), (cx - 92, 742 + bob), (cx + 92, 742 + bob),
+               (cx + 128, 930)], (150, 62, 120))
+    c.polygon([(cx - 92, 742 + bob), (cx + 92, 742 + bob), (cx + 108, 880),
+               (cx - 108, 880)], (172, 78, 140))
+    # Arm holding a tomato up, other arm gesturing at the crates.
+    hand_up = (cx + 196, 612 + bob + 10 * math.sin(t * 2.6))
+    c.line(cx + 92, 772 + bob, cx + 168, 700 + bob, 44, (150, 62, 120))
+    c.line(cx + 168, 700 + bob, hand_up[0], hand_up[1] + 26, 32, (238, 186, 146))
+    c.ellipse(hand_up[0], hand_up[1] + 18, 25, 26, (238, 186, 146))
+    c.ellipse(hand_up[0], hand_up[1] - 22, 40, 36, (226, 48, 42))
+    c.ellipse(hand_up[0] - 13, hand_up[1] - 36, 12, 9, (255, 130, 110))
+    c.polygon([(hand_up[0] - 16, hand_up[1] - 54), (hand_up[0] + 16, hand_up[1] - 54),
+               (hand_up[0], hand_up[1] - 38)], (52, 150, 70))
+    hand_out = (cx - 210 + 14 * math.sin(t * 3.1), 828 + bob)
+    c.line(cx - 92, 772 + bob, cx - 176, 820 + bob, 44, (150, 62, 120))
+    c.line(cx - 176, 820 + bob, hand_out[0], hand_out[1], 32, (238, 186, 146))
+    c.ellipse(hand_out[0], hand_out[1], 25, 27, (238, 186, 146))
+    # Headscarf + face.
+    c.rect(cx - 24, head_y + 74, 48, 54, (228, 172, 132))
+    c.ellipse(cx, head_y, 118, 130, (238, 140, 44))
+    c.ellipse(cx, head_y + 12, 94, 106, (238, 186, 146))
+    c.polygon([(cx - 96, head_y - 22), (cx - 52, head_y - 102),
+               (cx + 56, head_y - 104), (cx + 96, head_y - 30),
+               (cx + 70, head_y - 2), (cx, head_y - 52),
+               (cx - 70, head_y - 2)], (238, 140, 44))
+    c.ellipse(cx + 88, head_y - 84, 30, 26, (214, 64, 64))
+    for k in range(7):
+        a = math.pi * (0.08 + k * 0.14)
+        c.ellipse(cx + 108 * math.cos(a + math.pi), head_y - 66 * math.sin(a) - 30,
+                  7, 7, (255, 226, 120))
+    _draw_face(c, cx, head_y + 8, t, skin=(238, 186, 146))
+    # Counter with crates of tomatoes, greens and onions.
+    c.rect(36, 902, 648, 34, (146, 100, 62))
+    c.rect(52, 936, 616, 150, (120, 82, 52))
+    for k in range(6):
+        c.rect(52 + k * 104, 936, 10, 150, (102, 68, 42))
+    crates = [(58, (226, 48, 42)), (268, (64, 170, 84)), (478, (238, 196, 120))]
+    for ci, (x0, produce) in enumerate(crates):
+        for row in range(2):
+            for k in range(4):
+                px = x0 + 34 + k * 46 + (row % 2) * 20
+                py = 884 - row * 40 + 3 * math.sin(t * 2.2 + k + ci)
+                c.ellipse(px, py, 27, 24, produce)
+                if ci == 0:
+                    c.polygon([(px - 10, py - 24), (px + 10, py - 24),
+                               (px, py - 12)], (52, 150, 70))
+                    c.ellipse(px - 9, py - 9, 8, 6, (255, 140, 120))
+                elif ci == 1:
+                    c.ellipse(px - 12, py - 16, 16, 10, (96, 200, 110))
+                    c.ellipse(px + 12, py - 18, 16, 10, (44, 140, 66))
+        c.rect(x0, 892, 196, 20, (166, 116, 72))
+        c.rect(x0, 892, 196, 8, (190, 140, 92))
+
+def _draw_generic(c, t):
+    _draw_presenter(c, t, with_phone=False)
+    # Speech bubble with animated dots.
+    pop = 0.92 + 0.08 * math.sin(t * 2.4)
+    bx, by, bw, bh = 430, 300, 238 * pop, 132 * pop
+    c.rect(bx, by, bw, bh, (255, 255, 255))
+    c.polygon([(bx + 30, by + bh), (bx + 86, by + bh), (bx + 44, by + bh + 52)],
+              (255, 255, 255))
+    for k in range(3):
+        r = 13 + 5 * abs(math.sin(t * 4.2 - k * 0.9))
+        c.ellipse(bx + 58 + k * 62, by + bh / 2, r, r, (18, 148, 152))
+
+def generated_scene_kind(idea, text, scene=None):
+    scene = scene or {}
+    hay = _norm_text(f"{idea or ''} {text or ''} {scene.get('visual') or ''}")
+    if re.search(r"(خضار|قوطه|طماطم|سوق|بياعه|بايعه|فاكهه|vegetable|market|tomato)", hay):
+        return "market"
+    if re.search(r"(موبايل|هاتف|زافي|تيليجرام|واتساب|تطبيق|smartphone|phone|zafi|presenter|مقدمه|شخصيه)", hay):
+        return "presenter"
+    return "character"
+
+_GENERATED_LABELS = {
+    # kind -> (sign text, x, y, fontsize) in 720x1280, or None.
+    "presenter": ("زافي", 590, 435, 42),
+    "market": ("كيلو القوطة بـ10", 360, 424, 46),
+    "character": None,
+}
+
+def make_generated_scene(dest, kind, duration, work, scene_i, seed=0):
+    """Render one original animated graphic scene clip via ffmpeg."""
+    frames = max(30, int(math.ceil(duration * 30)))
+    label = _GENERATED_LABELS.get(kind)
+
+    def encode(with_text):
+        vf = "scale=720:1280:flags=lanczos"
+        if with_text and label:
+            text_path = f"{work}/generated-label-{scene_i}.txt"
+            open(text_path, "w", encoding="utf-8").write(label[0])
+            vf += (f",drawtext=font='Noto Sans Arabic':textfile={text_path}"
+                   f":fontsize={label[3]}:fontcolor=0x123B3C"
+                   f":x={label[1]}-text_w/2:y={label[2]}-text_h/2")
+        vf += ",format=yuv420p"
+        proc = subprocess.Popen(
+            ["ffmpeg", "-v", "error", "-y", "-f", "rawvideo",
+             "-pix_fmt", "rgb24", "-s", "1080x1920", "-r", "30", "-i", "-",
+             "-vf", vf, "-c:v", "libx264", "-preset", "veryfast",
+             "-crf", "19", "-an", dest],
+            stdin=subprocess.PIPE, stderr=subprocess.PIPE)
+        canvas = _Canvas((168, 224, 248), (240, 250, 240))
+        try:
+            for f in range(frames):
+                t = f / 30.0
+                canvas.frame()
+                _draw_sky(canvas, t,
+                          ground_y=1072 if kind != "market" else 1086,
+                          ground=(96, 176, 96) if kind != "market"
+                          else (214, 186, 140))
+                if kind == "market":
+                    _draw_market(canvas, t)
+                elif kind == "presenter":
+                    _draw_presenter(canvas, t, with_phone=True)
+                else:
+                    _draw_generic(canvas, t)
+                proc.stdin.write(canvas.buf)
+            proc.stdin.close()
+        except BrokenPipeError:
+            pass
+        err = proc.stderr.read().decode("utf-8", "replace")
+        if proc.wait() != 0:
+            raise RuntimeError(f"generated scene ffmpeg failed: {err[:300]}")
+        return dest
+
+    try:
+        encode(with_text=True)
+    except Exception as e:
+        print(f"generated scene label failed ({e}); retrying without sign text")
+        encode(with_text=False)
+    width, height, seconds = _probe_video(dest)
+    if (width, height) != (720, 1280) or seconds < duration - 0.2:
+        raise RuntimeError(f"generated scene unusable {width}x{height} {seconds:.2f}s")
+    print(f"scene {scene_i+1}: generated-local {kind} scene "
+          f"{seconds:.2f}s (original drawn animation, not real footage)")
+    return dest, {"scene": scene_i + 1, "kind": "generated-local",
+                  "provider": "zafi-local",
+                  "detail": f"مشهد رسومي أصلي متحرك ({kind}) رسمه زافي محليًا، "
+                            "مش لقطة حقيقية ومش شخص حقيقي",
+                  "attribution": "مشهد رسومي أصلي من زافي (رسم محلي متحرك)",
+                  "license": "original", "url": None}
 
 async def tts_one(text, out, voice):
     import edge_tts
@@ -639,6 +1347,8 @@ def main():
              "unsharp=5:5:0.6:5:5:0.0,noise=alls=3:allf=t,vignette=PI/4.5")
     inputs, fc = [], []
     used_vids = set()
+    used_licensed = set()
+    source_records = []
     for i in range(n):
         ai_img = None
         if scene_mode == "ai":
@@ -664,62 +1374,107 @@ def main():
             fc.append(f"[{i}:v]scale=1440:2560:flags=lanczos,"
                       f"zoompan=z='{zoom}':x='{pan_x}':y='ih/2-(ih/zoom/2)':d={frames}:s=720x1280:fps=30,"
                       f"{grade},setsar=1,format=yuv420p[v{i}]")
+            source_records.append(
+                {"scene": i + 1, "kind": "generated-ai", "provider": "ai-image",
+                 "detail": "مشهد مولّد بالذكاء الاصطناعي ومتحرك، مش لقطة حقيقية",
+                 "attribution": "مشهد مولّد بالذكاء الاصطناعي",
+                 "license": "generated", "url": None})
             continue
-        # REAL Pexels moving footage, semantically matched or refused.
+        # REAL Pexels moving footage first, semantically matched.
         # Search B-roll by the scene/idea plan when an API key exists;
         # otherwise use only curated clips that pass the same scoring.
+        # Fallback chain (additive): no Pexels/library match -> broader
+        # documented licensed search -> original local animated scene.
+        # Random filler is still refused at every step; the old
+        # BrollNoMatch refusal returns only when the generated fallback
+        # is disabled with ZAFI_GENERATED_FALLBACK=0.
         sc = scenes[i] if i < len(scenes) else {}
         plan = broll_plan_for(sc, pkg.get("idea") or title, texts[i])
-        if not plan.get("specific"):
-            raise BrollNoMatch(
-                "quality gate: no specific B-roll concept matches the idea; "
-                "refusing random scenes")
         clip = f"{work}/pexels-scene{i}.mp4"
         ss, cx = 1.0, 0.5
         got = None
-        try:
-            found = pexels_search_clip(plan, clip, seed + i, used_vids,
-                                       scene_durs[i])
-            if found:
-                clip, vid, ss = found
-                used_vids.add(vid)
-                got = clip
-        except BrollNoMatch:
-            raise
-        except Exception as e:
-            print(f"pexels search failed ({e}); curated matched library")
-        if not got:
-            ranked = []
-            for cand in PEXELS_CLIPS:
-                verdict = score_broll_candidate(cand[1], plan)
-                if verdict["accepted"]:
-                    ranked.append((verdict["score"] - (25 if cand[0] in used_vids else 0), cand))
-            if not ranked:
-                raise BrollNoMatch(
-                    f"quality gate: no curated Pexels clip matches '{plan.get('query')}'; "
-                    "refusing random scenes (link PEXELS_API_KEY or use AI scenes)")
-            ranked.sort(key=lambda x: x[0], reverse=True)
-            top_score = ranked[0][0]
-            top = [c for score, c in ranked if score >= top_score - 2]
-            last = None
-            for k in range(len(top)):
-                vid, topic, base_ss, cx = top[(seed + i + k) % len(top)]
-                clip = f"{work}/pexels-{vid}.mp4"
-                try:
-                    download_pexels(vid, clip)
-                    # Vary the start/crop when a matched clip repeats in a
-                    # long video, so reuse never looks like a frozen loop.
-                    ss = base_ss + ((seed + i * 3) % 5) * 1.7
-                    cx = [0.42, 0.5, 0.58][(seed + i) % 3]
+        record = None
+        if plan.get("specific"):
+            try:
+                found = pexels_search_clip(plan, clip, seed + i, used_vids,
+                                           scene_durs[i])
+                if found:
+                    clip, vid, ss = found
                     used_vids.add(vid)
-                    print(f"scene {i+1}: matched Pexels {vid} ({topic}) "
-                          f"query='{plan.get('query')}' start={ss:.1f}")
                     got = clip
-                    break
-                except Exception as e:
-                    last = e
+                    record = {"scene": i + 1, "kind": "real-pexels",
+                              "provider": "pexels-search",
+                              "detail": f"لقطة Pexels حقيقية مطابقة ({vid})",
+                              "attribution": "Pexels (pexels.com/license)",
+                              "license": "Pexels License",
+                              "url": f"https://www.pexels.com/video/{vid}/"}
+            except BrollNoMatch as e:
+                print(f"pexels search no match ({e}); curated matched library")
+            except Exception as e:
+                print(f"pexels search failed ({e}); curated matched library")
             if not got:
-                raise RuntimeError(f"no matched Pexels clip available: {last}")
+                ranked = []
+                for cand in PEXELS_CLIPS:
+                    verdict = score_broll_candidate(cand[1], plan)
+                    if verdict["accepted"]:
+                        ranked.append((verdict["score"] - (25 if cand[0] in used_vids else 0), cand))
+                if ranked:
+                    ranked.sort(key=lambda x: x[0], reverse=True)
+                    top_score = ranked[0][0]
+                    top = [c for score, c in ranked if score >= top_score - 2]
+                    last = None
+                    for k in range(len(top)):
+                        vid, topic, base_ss, cx = top[(seed + i + k) % len(top)]
+                        clip = f"{work}/pexels-{vid}.mp4"
+                        try:
+                            download_pexels(vid, clip)
+                            # Vary the start/crop when a matched clip repeats in a
+                            # long video, so reuse never looks like a frozen loop.
+                            ss = base_ss + ((seed + i * 3) % 5) * 1.7
+                            cx = [0.42, 0.5, 0.58][(seed + i) % 3]
+                            used_vids.add(vid)
+                            print(f"scene {i+1}: matched Pexels {vid} ({topic}) "
+                                  f"query='{plan.get('query')}' start={ss:.1f}")
+                            got = clip
+                            record = {"scene": i + 1, "kind": "real-pexels",
+                                      "provider": "pexels-library",
+                                      "detail": f"لقطة Pexels حقيقية من المكتبة المنتقاة ({vid})",
+                                      "attribution": "Pexels (pexels.com/license)",
+                                      "license": "Pexels License",
+                                      "url": f"https://www.pexels.com/video/{vid}/"}
+                            break
+                        except Exception as e:
+                            last = e
+                    if not got:
+                        print(f"matched Pexels library unavailable ({last}); "
+                              "widening to licensed sources")
+                else:
+                    print(f"no curated Pexels clip matches '{plan.get('query')}'; "
+                          "refusing random scenes, widening to licensed sources")
+        else:
+            print("no specific B-roll concept matches the idea; "
+                  "refusing random scenes, using fallback chain")
+        if not got:
+            licensed = licensed_search_clip(
+                plan, f"{work}/licensed-scene{i}.mp4", work, i,
+                used_licensed, scene_durs[i])
+            if licensed:
+                clip, record = licensed
+                ss, cx = 0.0, 0.5
+                got = clip
+        if not got:
+            if _env_off("ZAFI_GENERATED_FALLBACK"):
+                raise BrollNoMatch(
+                    "quality gate: no matched B-roll in Pexels/library/"
+                    "licensed sources and generated fallback is disabled; "
+                    "refusing random scenes")
+            kind = generated_scene_kind(pkg.get("idea") or title, texts[i], sc)
+            clip, record = make_generated_scene(
+                f"{work}/generated-scene{i}.mp4", kind, scene_durs[i],
+                work, i, seed + i)
+            ss, cx = 0.0, 0.5
+            got = clip
+        source_records.append(record)
         inputs += ["-stream_loop", "-1", "-ss", str(ss), "-t", f"{scene_durs[i]:.3f}", "-i", clip]
         # NO zoompan on real footage: zoompan repeats every input frame
         # and freezes the motion into an animated still (the old bug).
@@ -776,9 +1531,14 @@ def main():
          "-profile:v", "high", "-level", "4.1",
          "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart",
          "-metadata", f"title={title} — ZAFI",
-         "-metadata", "comment=Real video clips: Pexels (pexels.com/license). Music generated locally.",
+         "-metadata", "comment=" + (
+             "Real video clips: Pexels (pexels.com/license). Music generated locally."
+             if aggregate_source_kind(source_records) == "real-pexels" else
+             f"Scene source: {aggregate_source_kind(source_records)} "
+             "(see source.json sidecar). Music generated locally."),
          out])
     quality_gate(out, total, starts)
+    write_source_sidecar(work, out, source_records)
     print("DONE", out, round(total, 2), "s", os.path.getsize(out), "bytes")
 
 if __name__ == "__main__":
