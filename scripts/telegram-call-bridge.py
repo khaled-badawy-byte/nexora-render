@@ -21,7 +21,7 @@ import sys
 import time
 import urllib.request
 
-ORIGIN = os.environ.get("NEXORA_ORIGIN", "https://nexora.khaledhany2510.workers.dev")
+ORIGIN = os.environ.get("NEXORA_ORIGIN", "https://zafi.khaledhany2510.workers.dev")
 CODE = os.environ.get("NEXORA_SETUP_CODE", "")
 # Voice-call MEDIA is UDP (WebRTC). On hosts where outbound UDP is blocked
 # (this VM: sendto -> PermissionError) the call rings and can be answered
@@ -127,6 +127,10 @@ async def main():
         sys.exit("Install first: pip install telethon pytgcalls")
 
     clients = {}       # userId -> connected TelegramClient
+    user_apps = {}     # userId -> own Telegram API creds (encrypted at rest)
+
+    def app_for(user_id):
+        return user_apps.get(str(user_id)) or app
     pending = {}       # loginId -> (client, phone, phone_code_hash)
     calls = None
     try:
@@ -139,8 +143,9 @@ async def main():
     async def client_for(user_id, session=""):
         if user_id in clients:
             return clients[user_id]
+        a = app_for(user_id)
         c = TelegramClient(StringSession(session or None),
-                           int(app["apiId"]), app["apiHash"],
+                           int(a["apiId"]), a["apiHash"],
                            proxy=mtproto_proxy())
         await c.connect()
         if session and await c.is_user_authorized():
@@ -153,7 +158,8 @@ async def main():
     async def send_code(job):
         last = None
         for attempt in range(2):
-            c = TelegramClient(StringSession(), int(app["apiId"]), app["apiHash"],
+            a = app_for(job.get("userId"))
+            c = TelegramClient(StringSession(), int(a["apiId"]), a["apiHash"],
                                proxy=mtproto_proxy())
             try:
                 await asyncio.wait_for(c.connect(), 45)
@@ -466,8 +472,8 @@ async def main():
                 print("server filter hook failed:", type(e).__name__, flush=True)
         reason = (str(job.get("title", "")).strip() + ". "
                   + str(job.get("text", "")).strip()).strip(" .")
-        greeting = ("أهلًا يا خالد، أنا نيكسورا. " + reason
-                    + ". قولّي، عايزني أعمل إيه دلوقتي؟ أنا سامعك.")
+        greeting = ("أهلًا بيك، أنا زافي صاحبك. " + reason
+                    + ". ها، تحب أعملك إيه دلوقتي؟ أنا سامعك وبراحتك خالص.")
         await speak(calls, chat_id, greeting, first=True)
         print("call answered, greeting spoken", flush=True)
         turns = 0
@@ -488,12 +494,12 @@ async def main():
                 if not heard or len(heard) < 2:
                     if turns < 8:
                         await speak(calls, chat_id,
-                                    "مسمعتكش كويس، قول الأمر تاني وأنا سامعك.")
+                                    "معلش مسمعتكش كويس، قولها تاني براحتك وأنا معاك.")
                         continue
                     break
-                if _re.search(r"(خلاص|اقفل|مع السلامة|سلام|باي|كفاية)", heard) \
-                        and len(heard) < 25:
-                    await speak(calls, chat_id, "تمام، مع السلامة. أنا موجود وقت ما تحتاجني.")
+                goodbye = _re.search(r"(مع السلامه|مع السلامة|السلام عليكم|سلامات|سلام|باي باي|باي|وداعا|وداعًا|إلى اللقاء|الى اللقاء|اشوفك على خير|أشوفك على خير|نشوفك على خير|تصبح على خير|تصبحي على خير|ليلة سعيدة|خلاص كده|خلصنا|كفاية كده|اقفل المكالمة|اقفل|سكر الخط|سكر|مع السلامة يا|يالله سلام|يلا سلام|هلا باي|تشاو|ciao|bye|goodbye|good bye)", heard, _re.I)
+                if goodbye and len(heard) < 60:
+                    await speak(calls, chat_id, "تمام يا صاحبي، مع السلامة. أنا موجود وقت ما تحتاجني، كلمني على طول.")
                     result = "call-done-goodbye"
                     break
                 # Start executing while the acknowledgement is spoken,
@@ -503,12 +509,12 @@ async def main():
                     "username": job.get("username") or "",
                     "name": getattr(target, "first_name", "") or ""}}))
                 await speak(calls, chat_id,
-                            "تمام، فهمتك. ثانية واحدة وأنفذها لك.")
+                            "تمام، فهمتك. ثانية واحدة وأخلصها لك.")
                 cmd = await cmd_task
                 spoken = str((cmd or {}).get("spoken") or
                              "تمام، نفذت طلبك وبعتلك التفاصيل في الشات.")
                 await speak(calls, chat_id,
-                            spoken + " عايز حاجة تانية؟ أنا معاك.")
+                            spoken + " تحب حاجة تانية ولا كده تمام؟")
                 result = "call-command-executed"
         finally:
             try: await calls.leave_call(chat_id)
@@ -536,6 +542,9 @@ async def main():
             if not data.get("ok"):
                 print("poll rejected:", data.get("error"), flush=True)
             else:
+                for uid_, own in (data.get("apps") or {}).items():
+                    if own:
+                        user_apps[str(uid_)] = own
                 for user_id, session in (data.get("sessions") or {}).items():
                     # A session used from two IPs at once is permanently
                     # invalidated by Telegram (AuthKeyDuplicatedError), so
@@ -548,6 +557,7 @@ async def main():
                         except Exception as e:
                             if type(e).__name__ == "AuthKeyDuplicatedError":
                                 dead_sessions.add(session)
+                                await bpost({"sessionDead": {"userId": user_id}})
                                 print("session dead (duplicated) for", user_id,
                                       "- re-login required", flush=True)
                             else:
