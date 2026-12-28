@@ -73,13 +73,13 @@ XFADE = 0.55
 # natural speed — no atempo speedup (it thinned the voice) — then a
 # broadcast chain: highpass, presence EQ, gentle compression, loudnorm.
 ATEMPO = 1.0
-VOICE_CHAIN = ("highpass=f=65,equalizer=f=180:width_type=o:width=1:g=1.8,"
+VOICE_CHAIN = ("afftdn=nf=-25,highpass=f=65,equalizer=f=180:width_type=o:width=1:g=1.8,"
                "equalizer=f=450:width_type=o:width=1.4:g=-1.2,"
                "equalizer=f=3200:width_type=o:width=1:g=2.2,"
                "equalizer=f=6800:width_type=o:width=1:g=1.2,"
                "equalizer=f=8200:width_type=o:width=1.2:g=-1.6,"
                "acompressor=threshold=-19dB:ratio=2.6:attack=6:release=220,"
-               "loudnorm=I=-15:TP=-1.5:LRA=8")
+               "loudnorm=I=-14:TP=-1.2:LRA=8,volume=1.15,alimiter=limit=0.89")
 
 
 class BrollNoMatch(RuntimeError):
@@ -837,6 +837,42 @@ def _draw_sky(c, t, ground_y=1080, ground=(86, 160, 90)):
     c.ellipse(120, ground_y + 26, 260, 42, tuple(min(255, v + 18) for v in ground))
     c.ellipse(610, ground_y + 40, 280, 48, tuple(min(255, v + 12) for v in ground))
 
+
+def _draw_hand(c, hx, hy, t, skin=(242, 194, 155), side=-1, scale=1.0,
+               pointing=False, wave=0.0):
+    """Anatomically correct hand: palm + FOUR fingers + thumb = 5 digits,
+    each with knuckle shading and a nail, lengths like a real hand
+    (middle longest, pinky shortest, thumb angled out from the palm)."""
+    sc = scale
+    shade = tuple(max(0, v - 26) for v in skin)
+    light = tuple(min(255, v + 14) for v in skin)
+    # Palm with soft shading (darker edge, lighter centre).
+    c.ellipse(hx, hy, 27 * sc, 30 * sc, shade)
+    c.ellipse(hx - side * 3 * sc, hy - 2 * sc, 23 * sc, 26 * sc, skin)
+    c.ellipse(hx - side * 6 * sc, hy - 6 * sc, 14 * sc, 17 * sc, light)
+    # Four fingers fanning from the top of the palm.
+    lengths = (34, 42, 38, 27)          # index, middle, ring, pinky
+    for k, ln in enumerate(lengths):
+        fx = hx + side * (-16 + k * 11) * sc
+        sway = (6 * math.sin(t * 5.2 + k * 0.7) * wave)
+        tip_x = fx + side * (-6 + k * 4) * sc + sway
+        tip_y = hy - (24 + ln) * sc
+        if pointing and k > 0:          # folded fingers when pointing
+            tip_x, tip_y = fx + side * 4 * sc, hy - 30 * sc
+        c.line(fx, hy - 20 * sc, tip_x, tip_y, 10 * sc, skin)
+        c.ellipse((fx + tip_x) / 2, (hy - 20 * sc + tip_y) / 2,
+                  5.5 * sc, 5.5 * sc, shade)          # knuckle
+        c.ellipse(tip_x, tip_y, 5 * sc, 6 * sc, skin)  # fingertip
+        c.ellipse(tip_x, tip_y - 2 * sc, 3 * sc, 3.6 * sc,
+                  (250, 226, 214))                     # nail
+    # Thumb: angled out from the side of the palm, shorter and thicker.
+    tx, ty = hx + side * 24 * sc, hy + 2 * sc
+    tip_x = hx + side * 46 * sc
+    tip_y = hy - (16 if pointing else 26) * sc
+    c.line(tx, ty, tip_x, tip_y, 12 * sc, skin)
+    c.ellipse(tip_x, tip_y, 6 * sc, 7 * sc, skin)
+    c.ellipse(tip_x, tip_y - 2 * sc, 3.4 * sc, 4 * sc, (250, 226, 214))
+
 def _draw_face(c, cx, cy, t, skin=(242, 194, 155), talking=True, scale=1.0):
     s = scale
     amp = _speech_amp(t) if talking else 0.0
@@ -854,7 +890,9 @@ def _draw_face(c, cx, cy, t, skin=(242, 194, 155), talking=True, scale=1.0):
         else:
             c.ellipse(ex, cy - 10 * s, 13.5 * s, 16.5 * s, (255, 255, 255))
             c.ellipse(ex + gaze_x * s, cy - 8 * s + gaze_y * s,
-                      7.5 * s, 10 * s, (52, 36, 28))
+                      8.6 * s, 11 * s, (110, 72, 40))   # iris
+            c.ellipse(ex + gaze_x * s, cy - 8 * s + gaze_y * s,
+                      4.6 * s, 6.4 * s, (30, 20, 16))   # pupil
             c.ellipse(ex + gaze_x * s + 3 * s, cy - 13 * s + gaze_y * s,
                       2.6 * s, 3.4 * s, (255, 255, 255))
             c.arc(ex, cy - 12 * s, 14 * s, 15 * s, math.pi * 1.15,
@@ -864,6 +902,11 @@ def _draw_face(c, cx, cy, t, skin=(242, 194, 155), talking=True, scale=1.0):
         c.ellipse(cx + side * 66 * s, cy + 30 * s, 18 * s, 10.5 * s,
                   (244, 154, 140, 120))
     c.line(cx, cy + 2 * s, cx - 5 * s, cy + 24 * s, 5 * s, (214, 158, 118))
+    c.arc(cx, cy + 22 * s, 10 * s, 7 * s, math.pi * 0.15,
+          math.pi * 0.85, 4 * s, (214, 158, 118))       # nose base
+    for side in (-1, 1):  # soft jaw/cheek shading for depth
+        c.ellipse(cx + side * 74 * s, cy + 58 * s, 20 * s, 34 * s,
+                  (222, 168, 128, 90))
     # Lip-sync: jaw opens with the real voice amplitude; mouth narrows
     # on loud vowels and relaxes to a smile in the pauses.
     open_h = (2.5 + 15 * amp) if talking else 3
@@ -875,6 +918,11 @@ def _draw_face(c, cx, cy, t, skin=(242, 194, 155), talking=True, scale=1.0):
                   open_h * 0.34 * s, (255, 252, 246))
         c.ellipse(cx, my + open_h * 0.42 * s, mouth_w * 0.58,
                   open_h * 0.4 * s, (226, 120, 130))
+    # Real lip shape: fuller lower lip, defined upper lip line.
+    c.ellipse(cx, my + open_h * 0.85 * s, mouth_w * 0.92, 6.5 * s,
+              (196, 96, 104))
+    c.arc(cx, my - open_h * 0.7 * s, mouth_w, 9 * s,
+          math.pi * 1.12, math.pi * 1.88, 4.5 * s, (172, 78, 86))
     smile = 1 - min(1.0, amp * 1.6)
     c.arc(cx, cy + (38 + 4 * smile) * s, (30 + 5 * smile) * s, 20 * s,
           math.pi * 0.18, math.pi * 0.82, 5 * s, (146, 58, 62))
@@ -905,24 +953,18 @@ def _draw_presenter(c, t, with_phone=True):
     hand_l = (cx - 196 + 26 * math.sin(t * 5.2), 505 + bob)
     c.line(*shoulder_l, *elbow_l, 46, (18, 148, 152))
     c.line(*elbow_l, *hand_l, 34, (242, 194, 155))
-    c.ellipse(hand_l[0], hand_l[1], 27, 30, (242, 194, 155))
-    for k in range(4):
-        c.line(hand_l[0] - 16 + k * 11, hand_l[1] - 22,
-               hand_l[0] - 20 + k * 13 + 6 * math.sin(t * 5.2),
-               hand_l[1] - 52, 9, (242, 194, 155))
+    _draw_hand(c, hand_l[0], hand_l[1], t, side=-1, wave=1.0)
     if with_phone:
         shoulder_r = (cx + 84, 690 + bob)
         elbow_r = (cx + 150, 790 + bob)
         hand_r = (cx + 196, 700 + bob + 6 * math.sin(t * 2.1))
         c.line(*shoulder_r, *elbow_r, 46, (18, 148, 152))
         c.line(*elbow_r, *hand_r, 34, (242, 194, 155))
-        c.ellipse(hand_r[0], hand_r[1], 26, 28, (242, 194, 155))
-        c.line(hand_r[0] + 14, hand_r[1] - 8, hand_r[0] + 52,
-               hand_r[1] - 30, 13, (242, 194, 155))  # pointing finger
+        _draw_hand(c, hand_r[0], hand_r[1], t, side=1, pointing=True)
     else:
         c.line(cx + 84, 690 + bob, cx + 158, 830 + bob, 46, (18, 148, 152))
         c.line(cx + 158, 830 + bob, cx + 178, 930 + bob, 34, (242, 194, 155))
-        c.ellipse(cx + 180, 946 + bob, 26, 28, (242, 194, 155))
+        _draw_hand(c, cx + 180, 946 + bob, t, side=1, scale=0.92)
     # Neck, hair, head.
     c.rect(cx - 26, head_y + 78, 52, 112, (232, 178, 138))
     c.ellipse(cx, head_y - 6, 122, 138, (74, 48, 34))
@@ -941,9 +983,7 @@ def _draw_presenter(c, t, with_phone=True):
         _draw_phone(c, t)
         # Pointing hand redrawn over the phone edge so the gesture reads.
         hand_r = (cx + 196, 700 + bob + 6 * math.sin(t * 2.1))
-        c.ellipse(hand_r[0], hand_r[1], 26, 28, (242, 194, 155))
-        c.line(hand_r[0] + 14, hand_r[1] - 8, hand_r[0] + 54,
-               hand_r[1] - 32, 13, (242, 194, 155))
+        _draw_hand(c, hand_r[0], hand_r[1], t, side=1, pointing=True)
 
 def _draw_phone(c, t):
     bob = 10 * math.sin(t * 1.7)
@@ -1011,7 +1051,7 @@ def _draw_market(c, t):
     hand_out = (cx - 210 + 14 * math.sin(t * 3.1), 828 + bob)
     c.line(cx - 92, 772 + bob, cx - 176, 820 + bob, 44, (150, 62, 120))
     c.line(cx - 176, 820 + bob, hand_out[0], hand_out[1], 32, (238, 186, 146))
-    c.ellipse(hand_out[0], hand_out[1], 25, 27, (238, 186, 146))
+    _draw_hand(c, hand_out[0], hand_out[1], t, skin=(238, 186, 146), side=-1, scale=0.9, wave=0.6)
     # Headscarf + face.
     c.rect(cx - 24, head_y + 74, 48, 54, (228, 172, 132))
     c.ellipse(cx, head_y, 118, 130, (238, 140, 44))
@@ -1559,12 +1599,14 @@ def make_subs(title, texts, starts, voice_durs, work, total=0):
             if chunks and len(cur) <= 2: chunks[-1] += cur
             else: chunks.append(cur)
         start = starts[i] + 0.3
-        span = voice_durs[i] + 0.2
-        total_words = max(1, len(words)); done = 0
+        span = max(0.4, voice_durs[i])
+        weight = lambda w: max(2.0, len(w) * 1.0 + (2.5 if w.endswith(
+            ("،", ".", "؟", "!", ":")) else 0.0))
+        total_w = max(1.0, sum(weight(w) for w in words)); done_w = 0.0
         for chunk in chunks:
-            a = start + span * done / total_words
-            done += len(chunk)
-            b = start + span * done / total_words - 0.03
+            a = start + span * done_w / total_w
+            done_w += sum(weight(w) for w in chunk)
+            b = start + span * done_w / total_w - 0.02
             # Word-by-word karaoke sweep synced to the spoken line:
             # each word lights up as it is said (duration ~ word length).
             weights = [max(2, len(w)) for w in chunk]
@@ -1680,7 +1722,7 @@ def main():
             for j in range(0, len(words), per):
                 expanded_scenes.append(sc)
                 expanded_texts.append(" ".join(words[j:j + per]))
-        scenes, texts = expanded_scenes[:40], expanded_texts[:40]
+        scenes, texts = expanded_scenes[:60], expanded_texts[:60]
     n = len(texts)
     voice_mode = pkg.get("voiceMode") or "auto"
     user_audio = os.environ.get("NEXORA_USER_VOICE") or pkg.get("userVoicePath")
