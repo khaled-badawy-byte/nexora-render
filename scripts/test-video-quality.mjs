@@ -9,7 +9,8 @@ ok(/vegetable market seller fresh/.test(src), 'vegetable topic tags');
 ok(src.includes('download/video/'), 'official pexels download fallback');
 // Quality gate: specific topic never falls back to random footage
 ok(src.includes('quality gate: no curated Pexels clip matches'), 'matched-or-fail gate');
-ok(src.indexOf('quality gate: no curated') < src.indexOf('pool = matched or PEXELS_CLIPS'), 'gate runs before pool fallback');
+ok(!src.includes('pool = matched or PEXELS_CLIPS'), 'no random pool fallback');
+ok(src.includes('BrollNoMatch') && src.includes('score_broll_candidate'), 'semantic B-roll gate');
 // Subtitles: no duplicate title over first line, end card after last subtitle
 ok(src.includes('show_title'), 'title dedupe');
 ok(src.includes('last_sub_end'), 'end card after subtitles');
