@@ -74,6 +74,8 @@ jobs:
       - name: Install edge-tts
         run: pip install -q edge-tts
       - name: Render MP4
+        env:
+          PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
         run: python3 scripts/render-video.py /tmp/package.json /tmp/zafi-video.mp4 /tmp/zafi-render
       - name: Probe result
         run: |
@@ -93,6 +95,8 @@ jobs:
           RENDER_CALLBACK_SECRET: ${{ secrets.RENDER_CALLBACK_SECRET }}
           VIDEO_ID: ${{ inputs.video_id }}
         run: |
+          STATUS=failed
+          if [ -f /tmp/zafi-render/broll-no-match.txt ]; then STATUS=no_match; fi
           curl -sS -X POST "https://zafi.khaledhany2510.workers.dev/api/video/render-callback" \
             -H "x-render-secret: $RENDER_CALLBACK_SECRET" \
-            -F "chat_id=$CHAT_ID" -F "video_id=$VIDEO_ID" -F "title=$TITLE" -F "status=failed" || true
+            -F "chat_id=$CHAT_ID" -F "video_id=$VIDEO_ID" -F "title=$TITLE" -F "status=$STATUS" || true
