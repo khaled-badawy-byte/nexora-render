@@ -752,9 +752,16 @@ def main():
               "loudnorm=I=-14:TP=-1.5:LRA=11,afade=t=in:st=0:d=0.25,"
               f"afade=t=out:st={max(0, total-0.7):.3f}:d=0.7,aresample=48000[aout]")
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
+    # Telegram bots reject very large videos: balance bitrate by duration
+    # so a practical 180-second render stays deliverable (~45MB target)
+    # instead of rendering beautifully and then failing to send.
+    maxrate_mbps = max(1.2, min(6.0, 45 * 8 / max(total, 1)))
+    crf = "20" if total <= 60 else "22" if total <= 120 else "23"
+    print(f"encoding balance: total={total:.1f}s crf={crf} maxrate={maxrate_mbps:.2f}Mbps")
     run(["ffmpeg", "-v", "error", "-y", *inputs, "-filter_complex", ";".join(fc),
          "-map", "[vout]", "-map", "[aout]", "-t", f"{total:.3f}",
-         "-c:v", "libx264", "-preset", "medium", "-crf", "20", "-maxrate", "6M", "-bufsize", "12M",
+         "-c:v", "libx264", "-preset", "medium", "-crf", crf,
+         "-maxrate", f"{maxrate_mbps:.2f}M", "-bufsize", f"{maxrate_mbps * 2:.2f}M",
          "-profile:v", "high", "-level", "4.1",
          "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart",
          "-metadata", f"title={title} — ZAFI",
