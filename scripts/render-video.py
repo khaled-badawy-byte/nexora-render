@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ZAFI video renderer: idea package JSON -> vertical MP4.
+"""AZVIRA video renderer: idea package JSON -> vertical MP4.
 Zero cost. Default sceneMode=animated (Khaled, 2026-12-28): every video
 is original professional-style 2D animation drawn locally — expressive
 characters whose mouths follow the actual voice waveform (lip-sync),
@@ -81,6 +81,24 @@ VOICE_CHAIN = ("afftdn=nf=-25,highpass=f=65,equalizer=f=180:width_type=o:width=1
                "deesser=i=0.35:m=0.5:f=0.5,speechnorm=e=4:r=0.0001:l=1,"
                "acompressor=threshold=-19dB:ratio=2.6:attack=6:release=220,"
                "loudnorm=I=-14:TP=-1.2:LRA=8,volume=1.15,alimiter=limit=0.89")
+_LOCALE_VOICES = {
+    "ar-EG": ["ar-EG-ShakirNeural", "ar-EG-SalmaNeural"],
+    "ar-SA": ["ar-SA-HamedNeural", "ar-SA-ZariyahNeural"],
+    "ar-AE": ["ar-AE-HamdanNeural", "ar-AE-FatimaNeural"],
+    "ar-KW": ["ar-KW-FahedNeural", "ar-KW-NouraNeural"],
+    "ar-QA": ["ar-QA-MoazNeural", "ar-QA-AmalNeural"],
+    "ar-BH": ["ar-BH-AliNeural", "ar-BH-LailaNeural"],
+    "ar-OM": ["ar-OM-AbdullahNeural", "ar-OM-AyshaNeural"],
+    "ar-JO": ["ar-JO-TaimNeural", "ar-JO-SanaNeural"],
+    "ar-LB": ["ar-LB-RamiNeural", "ar-LB-LaylaNeural"],
+    "ar-SY": ["ar-SY-LaithNeural", "ar-SY-AmanyNeural"],
+    "ar-IQ": ["ar-IQ-BasselNeural", "ar-IQ-RanaNeural"],
+    "ar-LY": ["ar-LY-OmarNeural", "ar-LY-ImanNeural"],
+    "ar-DZ": ["ar-DZ-IsmaelNeural", "ar-DZ-AminaNeural"],
+    "ar-MA": ["ar-MA-JamalNeural", "ar-MA-MounaNeural"],
+    "ar-TN": ["ar-TN-HediNeural", "ar-TN-ReemNeural"],
+    "ar-YE": ["ar-YE-SalehNeural", "ar-YE-MaryamNeural"],
+}
 
 
 class BrollNoMatch(RuntimeError):
@@ -214,7 +232,7 @@ def dur(path):
     return float(out.strip())
 
 def _download(url, dest):
-    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 ZAFI-Renderer"})
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 AZVIRA-Renderer"})
     with urllib.request.urlopen(req, timeout=180) as r, open(dest, "wb") as f:
         while True:
             chunk = r.read(1 << 20)
@@ -287,7 +305,7 @@ def pexels_search_clip(plan, dest, seed_i=0, used_vids=None, scene_dur=6.0):
         url = ("https://api.pexels.com/videos/search?per_page=20&query="
                + urllib.parse.quote(query))
         req = urllib.request.Request(url, headers={"Authorization": key,
-                                                    "User-Agent": "ZAFI-Renderer"})
+                                                    "User-Agent": "AZVIRA-Renderer"})
         with urllib.request.urlopen(req, timeout=60) as r:
             data = json.load(r)
         for rank, video in enumerate(data.get("videos") or []):
@@ -390,7 +408,7 @@ def write_source_sidecar(work, out, records):
     return kind, summary
 
 def _download_any(url, dest, min_bytes=20000, timeout=120, max_bytes=90000000):
-    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 ZAFI-Renderer"})
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 AZVIRA-Renderer"})
     total = 0
     with urllib.request.urlopen(req, timeout=timeout) as r, open(dest, "wb") as f:
         while True:
@@ -441,7 +459,7 @@ def _pixabay_candidates(plan, scene_dur):
     for query in _licensed_queries(plan)[:3]:
         url = ("https://pixabay.com/api/videos/?per_page=20&safesearch=true&q="
                + urllib.parse.quote(query) + "&key=" + urllib.parse.quote(key))
-        req = urllib.request.Request(url, headers={"User-Agent": "ZAFI-Renderer"})
+        req = urllib.request.Request(url, headers={"User-Agent": "AZVIRA-Renderer"})
         with urllib.request.urlopen(req, timeout=30) as r:
             data = json.load(r)
         for hit in data.get("hits") or []:
@@ -484,7 +502,7 @@ def _wikimedia_candidates(plan, scene_dur):
         data = {}
         for attempt in range(2):
             req = urllib.request.Request(url, headers={
-                "User-Agent": "ZAFI-Renderer/1.0 (licensed B-roll fallback)"})
+                "User-Agent": "AZVIRA-Renderer/1.0 (licensed B-roll fallback)"})
             with urllib.request.urlopen(req, timeout=30) as r:
                 data = json.load(r)
             # Commons search intermittently answers HTTP 200 with a
@@ -546,7 +564,7 @@ def _openverse_candidates(plan, scene_dur):
     """Openverse images (CC0/PDM/CC BY/CC BY-SA only). Token optional;
     anonymous use is rate-limited, so failures simply skip the provider."""
     found = []
-    headers = {"User-Agent": "ZAFI-Renderer/1.0 (licensed B-roll fallback)"}
+    headers = {"User-Agent": "AZVIRA-Renderer/1.0 (licensed B-roll fallback)"}
     token = os.environ.get("OPENVERSE_ACCESS_TOKEN")
     if token:
         headers["Authorization"] = "Bearer " + token
@@ -1303,7 +1321,7 @@ def generated_scene_kind(idea, text, scene=None):
         ("money", r"(فلوس|مال|ربح|استثمار|مشروع|بيزنس|محل|مبيعات|money|business|profit)"),
         ("tech", r"(برمجه|كود|ذكاء|كمبيوتر|لابتوب|موقع|coding|software|laptop|ai)"),
         ("idea", r"(فكره|ابداع|نجاح|هدف|حلم|idea|success|goal)"),
-        ("presenter", r"(موبايل|هاتف|زافي|تيليجرام|واتساب|تطبيق|smartphone|phone|zafi|presenter|مقدمه|شخصيه)"),
+        ("presenter", r"(موبايل|هاتف|أزفيرا|تيليجرام|واتساب|تطبيق|smartphone|phone|zafi|presenter|مقدمه|شخصيه)"),
     ]
     for kind, pattern in rules:
         if re.search(pattern, hay):
@@ -1315,7 +1333,7 @@ def generated_scene_kind(idea, text, scene=None):
 
 _GENERATED_LABELS = {
     # kind -> (sign text, x, y, fontsize) in 720x1280, or None.
-    "presenter": ("زافي", 590, 435, 42),
+    "presenter": ("أزفيرا", 590, 435, 42),
     "market": ("كيلو القوطة بـ10", 360, 424, 46),
     "character": None,
 }
@@ -1331,12 +1349,22 @@ def make_generated_scene(dest, kind, duration, work, scene_i, seed=0):
     def encode(with_text):
         # Camera: gentle push-in + lateral drift over the oversampled
         # stage (crop window shrinks/moves; every frame is unique).
+        # Every generated scene gets its own camera move + grade, so a
+        # multi-scene video never looks like one frozen scene repeated.
+        drift = (30, -26, 18, -34, 24, -18)[scene_i % 6]
+        zoom = (0.045, 0.07, 0.03, 0.06, 0.05, 0.08)[scene_i % 6]
+        grade = ("eq=saturation=1.10:contrast=1.04",
+                 "eq=saturation=1.18:contrast=1.06:brightness=0.015",
+                 "colorbalance=rs=0.06:gs=0.02:bs=-0.05,eq=saturation=1.08",
+                 "colorbalance=rs=-0.03:bs=0.07,eq=saturation=1.14",
+                 "eq=saturation=1.05:contrast=1.08",
+                 "colorbalance=rs=0.08:bs=-0.08,eq=saturation=1.12")[scene_i % 6]
         vf = (f"scale=864:1536:flags=lanczos,"
-              f"crop=792:1408:x='36+30*sin(t*0.55+{scene_i})'"
+              f"crop=792:1408:x='36+{drift}*sin(t*0.55+{scene_i})'"
               f":y='64-34*t/{duration:.3f}',"
-              f"zoompan=z='1+0.045*on/{frames}':d=1"
+              f"zoompan=z='1+{zoom}*on/{frames}':d=1"
               f":x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'"
-              f":s=720x1280:fps=30")
+              f":s=720x1280:fps=30,{grade}")
         if with_text and label:
             text_path = f"{work}/generated-label-{scene_i}.txt"
             open(text_path, "w", encoding="utf-8").write(label[0])
@@ -1396,9 +1424,9 @@ def make_generated_scene(dest, kind, duration, work, scene_i, seed=0):
           f"{seconds:.2f}s (original drawn animation, not real footage)")
     return dest, {"scene": scene_i + 1, "kind": "generated-local",
                   "provider": "zafi-local",
-                  "detail": f"مشهد رسومي أصلي متحرك ({kind}) رسمه زافي محليًا، "
+                  "detail": f"مشهد رسومي أصلي متحرك ({kind}) رسمه أزفيرا محليًا، "
                             "مش لقطة حقيقية ومش شخص حقيقي",
-                  "attribution": "مشهد رسومي أصلي من زافي (رسم محلي متحرك)",
+                  "attribution": "مشهد رسومي أصلي من أزفيرا (رسم محلي متحرك)",
                   "license": "original", "url": None}
 
 def _humanize_tts_text(text):
@@ -1420,42 +1448,114 @@ def _humanize_tts_text(text):
             since_pause = 0
     return " ".join(out)
 
-async def tts_one(text, out, voice, scene_i=0):
+def _voice_segments(text):
+    """Human-voice skill: speak sentence by sentence, never one flat
+    robot pass. Words stay exact; only prosody and pauses change."""
+    parts = re.split(r'(?<=[.!؟?؛])\s+', str(text or '').strip())
+    segs = []
+    for part in parts:
+        words = part.split()
+        if len(words) <= 14:
+            if part: segs.append(part)
+            continue
+        buf = []
+        for w in words:
+            buf.append(w)
+            if len(buf) >= 9 and w.endswith(('،', ':', '؛')):
+                segs.append(' '.join(buf)); buf = []
+        if buf: segs.append(' '.join(buf))
+    return segs or [str(text or '')]
+
+def _open_voice_endpoint(text, out, voice):
+    """Optional self-hosted open-source human voice (e.g. Habibi-TTS
+    EGY Apache-2.0 checkpoint or Chatterbox MIT) run by the user.
+    No key is invented and nothing is sent unless the owner explicitly
+    configures AZVIRA_HUMAN_VOICE_URL in the render environment."""
+    url = os.environ.get('AZVIRA_HUMAN_VOICE_URL', '').strip()
+    if not url:
+        return False
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme != 'https' and parsed.hostname not in ('localhost', '127.0.0.1'):
+        raise RuntimeError('human voice endpoint must be https or localhost')
+    locale = '-'.join(voice.split('-')[:2])
+    body = json.dumps({'text': text, 'voice': voice, 'dialect': locale,
+                       'language': locale}, ensure_ascii=False).encode()
+    req = urllib.request.Request(url, data=body, method='POST',
+        headers={'Content-Type': 'application/json', 'Accept': 'audio/*'})
+    token = os.environ.get('AZVIRA_HUMAN_VOICE_TOKEN', '').strip()
+    if token:
+        req.add_header('Authorization', 'Bearer ' + token)
+    with urllib.request.urlopen(req, timeout=120) as resp:
+        data = resp.read(30_000_000)
+    if len(data) < 2000:
+        raise RuntimeError('human voice endpoint returned no audio')
+    open(out, 'wb').write(data)
+    return True
+
+async def _tts_segment(text, out, voice, scene_i, seg_i):
     import edge_tts
-    # text is already the exact spoken/subtitle string (egyptianized once
-    # in main); only breathing commas are added for the voice track.
     proxy = os.environ.get("https_proxy") or os.environ.get("HTTPS_PROXY")
     kwargs = {"proxy": proxy} if proxy else {}
-    # Human Egyptian prosody: questions lift, excitement brightens,
-    # statements stay calm; tiny per-scene variation avoids monotony.
-    drift = (-1, 0, 1, 0)[scene_i % 4]
-    if text.strip().endswith(("؟", "?")):
+    drift = (-1, 0, 1, 0)[(scene_i + seg_i) % 4]
+    tail = text.strip()
+    if tail.endswith(("؟", "?")):
         kwargs.update(rate=f"{-1 + drift:+d}%", pitch="+4Hz")
-    elif text.strip().endswith("!"):
+    elif tail.endswith("!"):
         kwargs.update(rate=f"{1 + drift:+d}%", pitch="+3Hz")
     elif any(w in text for w in ("يلا", "بسرعة", "دلوقتي", "حالا")):
         kwargs.update(rate=f"{0 + drift:+d}%", pitch="+2Hz")
+    elif seg_i == 0:
+        kwargs.update(rate=f"{-3 + drift:+d}%", pitch=f"{drift:+d}Hz")
     else:
         kwargs.update(rate=f"{-2 + drift:+d}%", pitch=f"{drift:+d}Hz")
     kwargs["volume"] = "+6%"
     kwargs["boundary"] = "WordBoundary"
-    # Stream so we capture real WordBoundary timings: subtitles and
-    # karaoke then follow the actual spoken words, not estimates.
-    words_timing = []
+    timings = []
     with open(out, "wb") as fh:
         async for chunk in edge_tts.Communicate(
                 _humanize_tts_text(text), voice, **kwargs).stream():
             if chunk["type"] == "audio":
                 fh.write(chunk["data"])
             elif chunk["type"] == "WordBoundary":
-                words_timing.append({
-                    "text": chunk.get("text", ""),
+                timings.append({"text": chunk.get("text", ""),
                     "offset": chunk.get("offset", 0) / 1e7,
                     "duration": chunk.get("duration", 0) / 1e7})
-    if words_timing:
+    return timings
+
+async def tts_one(text, out, voice, scene_i=0):
+    # 1) Owner-configured open-source human voice, exact dialect.
+    try:
+        if _open_voice_endpoint(text, out, voice):
+            print(f"voice scene {scene_i+1}: open-source endpoint {voice}")
+            return
+    except Exception as e:
+        print(f"open voice endpoint failed, exact-dialect fallback: {e}")
+    # 2) Exact-locale neural voice, sentence prosody + natural pauses.
+    segs = _voice_segments(text)
+    if len(segs) == 1:
+        timings = await _tts_segment(segs[0], out, voice, scene_i, 0)
+    else:
+        work = out + '.segments'; os.makedirs(work, exist_ok=True)
+        wavs, timings, offset = [], [], 0.0
+        for i, seg in enumerate(segs):
+            raw = f"{work}/seg{i}.mp3"; wav = f"{work}/seg{i}.wav"
+            seg_timings = await _tts_segment(seg, raw, voice, scene_i, i)
+            pause = 0.34 if seg.strip().endswith(('؟', '?', '!')) else 0.24
+            if i == len(segs) - 1: pause = 0.05
+            run(["ffmpeg", "-v", "error", "-y", "-i", raw, "-af",
+                 f"apad=pad_dur={pause}", "-ar", "48000",
+                 "-c:a", "pcm_s16le", wav])
+            for t in seg_timings:
+                timings.append({**t, "offset": t["offset"] + offset})
+            offset += dur(wav); wavs.append(wav)
+        listing = f"{work}/list.txt"
+        open(listing, 'w').write(''.join(f"file '{w}'\n" for w in wavs))
+        run(["ffmpeg", "-v", "error", "-y", "-f", "concat", "-safe", "0",
+             "-i", listing, "-c:a", "libmp3lame", "-b:a", "192k", out])
+    if timings:
         timing_path = out.rsplit(".", 1)[0] + ".words.json"
         open(timing_path, "w", encoding="utf-8").write(
-            json.dumps(words_timing, ensure_ascii=False))
+            json.dumps(timings, ensure_ascii=False))
 
 def split_user_voice(texts, work, user_audio):
     """User's own voice note -> per-scene wavs split by scene text length."""
@@ -1501,7 +1601,12 @@ def make_voice(texts, work, voice_mode="auto", user_audio=None, voice_name=None)
         raw = f"{work}/voice-{i}.mp3"
         last = None
         if voice_mode == "tts" and voice_name:
-            voices = (voice_name, "ar-EG-ShakirNeural", "ar-EG-SalmaNeural")
+            # Exact dialect: retry the chosen voice, then only the other
+            # voice of the SAME locale — never silently switch dialect.
+            locale = "-".join(voice_name.split("-")[:2])
+            same_locale = [v for v in _LOCALE_VOICES.get(locale, [])
+                           if v != voice_name]
+            voices = (voice_name, voice_name, *same_locale)
         elif voice_mode == "female":
             voices = ("ar-EG-SalmaNeural", "ar-EG-SalmaNeural", "ar-EG-ShakirNeural")
         else:
@@ -1611,7 +1716,7 @@ def fmt_ass(s):
     return f"{h}:{m:02d}:{sec:02d}.{cs:02d}"
 
 def make_subs(title, texts, starts, voice_durs, work, total=0):
-    head = ("[Script Info]\nTitle: ZAFI\nScriptType: v4.00+\nPlayResX: 720\nPlayResY: 1280\n"
+    head = ("[Script Info]\nTitle: AZVIRA\nScriptType: v4.00+\nPlayResX: 720\nPlayResY: 1280\n"
             "WrapStyle: 0\nScaledBorderAndShadow: yes\n\n[V4+ Styles]\n"
             "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
             "Style: Default,Noto Sans Arabic,56,&H0000E5FF,&H00FFFFFF,&H00101010,&H90000000,-1,0,0,0,100,100,0,0,3,14,0,2,40,40,170,1\n"
@@ -1687,7 +1792,7 @@ def make_subs(title, texts, starts, voice_durs, work, total=0):
         end_start = max(total - 1.3, last_sub_end + 0.05)
         if end_start < total - 0.4:
             lines.append(f"Dialogue: 1,{fmt_ass(end_start)},{fmt_ass(total-0.1)},End,,0,0,0,,"
-                         f"{{\\fad(250,250)}}ZAFI | زافي\\Nتابعنا للمزيد\n")
+                         f"{{\\fad(250,250)}}AZVIRA | أزفيرا\\Nتابعنا للمزيد\n")
     path = f"{work}/subtitles.ass"
     open(path, "w", encoding="utf-8").write("".join(lines))
     return path
@@ -1709,7 +1814,7 @@ def fetch_ai_image(prompt, dst, seed):
                            ", cinematic vertical composition, photorealistic, warm light, no text, no watermark")
     url = (f"https://image.pollinations.ai/prompt/{q}"
            f"?width=720&height=1280&seed={seed}&nologo=true")
-    req = urllib.request.Request(url, headers={"User-Agent": "ZAFI-Renderer"})
+    req = urllib.request.Request(url, headers={"User-Agent": "AZVIRA-Renderer"})
     with urllib.request.urlopen(req, timeout=180) as r:
         data = r.read()
     if len(data) < 20000 or not (data[:3] == b"\xff\xd8\xff" or data[:8] == b"\x89PNG\r\n\x1a\n"):
@@ -1758,20 +1863,29 @@ def main():
     work = sys.argv[3] if len(sys.argv) > 3 else "/tmp/nexora-render"
     os.makedirs(work, exist_ok=True)
     pkg = json.load(open(pkg_path, encoding="utf-8"))
-    title = (pkg.get("title") or pkg.get("idea") or "ZAFI | زافي").strip()[:60]
+    title = (pkg.get("title") or pkg.get("idea") or "AZVIRA | أزفيرا").strip()[:60]
     scenes = [s for s in (pkg.get("scenes") or [])
-              if str(s.get("text") or s.get("script") or "").strip()][:40]
+              if str(s.get("text") or s.get("script") or "").strip()][:60]
     raw_texts = [str(s.get("text") or s.get("script") or "").strip() for s in scenes]
     if len(raw_texts) < 1:
         raise SystemExit("package needs at least 1 scene text")
     # Spoken words == burned subtitles, exactly: egyptianize ONCE here and
     # feed the same strings to TTS and to the subtitle writer.
-    try:
-        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-        from egyptian import egyptianize
-        texts = [egyptianize(t) for t in raw_texts]
-    except Exception:
+    # Exact dialect: only Egyptian packages get Egyptianized wording;
+    # a Saudi/Moroccan/etc. script stays exactly as written for its voice.
+    dialect = str(pkg.get("dialect") or "")
+    voice_locale = "-".join(str(pkg.get("voiceName") or "").split("-")[:2])
+    if dialect in ("", "ar-EG") and voice_locale in ("", "ar-EG"):
+        try:
+            sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+            from egyptian import egyptianize
+            texts = [egyptianize(t) for t in raw_texts]
+        except Exception:
+            texts = raw_texts
+    else:
         texts = raw_texts
+    print("dialect", dialect or voice_locale or "ar-EG",
+          "renderService", pkg.get("renderService") or "github-actions-free")
     print("spoken/subtitle texts:", texts)
     # Balance long scenes: a 30-second spoken block over one B-roll clip
     # feels frozen. Split at word boundaries into ~6-second scenes with
@@ -1794,7 +1908,7 @@ def main():
     if voice_mode == "own" and not user_audio and pkg.get("userVoiceUrl"):
         user_audio = f"{work}/user-voice.ogg"
         req = urllib.request.Request(pkg["userVoiceUrl"],
-                                     headers={"User-Agent": "ZAFI-Renderer"})
+                                     headers={"User-Agent": "AZVIRA-Renderer"})
         with urllib.request.urlopen(req, timeout=120) as r, open(user_audio, "wb") as f:
             while True:
                 chunk = r.read(1 << 20)
@@ -2026,7 +2140,7 @@ def main():
          "-maxrate", f"{maxrate_mbps:.2f}M", "-bufsize", f"{maxrate_mbps * 2:.2f}M",
          "-profile:v", "high", "-level", "4.1",
          "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart",
-         "-metadata", f"title={title} — ZAFI",
+         "-metadata", f"title={title} — AZVIRA",
          "-metadata", "comment=" + (
              "Real video clips: Pexels (pexels.com/license). Music generated locally."
              if aggregate_source_kind(source_records) == "real-pexels" else
