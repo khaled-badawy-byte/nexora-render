@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""ZAFI video renderer: idea package JSON -> real vertical MP4.
-Zero cost: REAL moving Pexels stock video clips (pexels.com/license) —
-never animated stills for sceneMode=real; the clip's own motion plays at
-natural speed. With PEXELS_API_KEY set, each scene is searched on Pexels
-by its stockQuery/visual; without a key a curated verified Pexels CDN
-library is used. edge-tts Egyptian Arabic voice, locally generated
-original music, FFmpeg montage with burned Arabic RTL subtitles that
-match the spoken words exactly. Runs locally and on GitHub Actions.
+"""ZAFI video renderer: idea package JSON -> vertical MP4.
+Zero cost. Default sceneMode=animated (Khaled, 2026-12-28): every video
+is original professional-style 2D animation drawn locally — expressive
+characters whose mouths follow the actual voice waveform (lip-sync),
+gestures, parallax backdrops per topic, camera drift, karaoke Arabic
+subtitles timed word by word. sceneMode=real keeps the matched Pexels
+stock path (pexels.com/license) and sceneMode=ai the AI-image path.
+edge-tts Egyptian Arabic neural voice with human prosody, locally
+generated original music, FFmpeg montage. Runs locally and on Actions.
 Usage: render-video.py package.json output.mp4 [workdir]
 Package: {"title": "...", "idea": "...", "voiceMode": "auto|male|female|own",
 "scenes": [{"text": "..."}]}. For voiceMode=own the user's voice note path
@@ -72,10 +73,13 @@ XFADE = 0.55
 # natural speed — no atempo speedup (it thinned the voice) — then a
 # broadcast chain: highpass, presence EQ, gentle compression, loudnorm.
 ATEMPO = 1.0
-VOICE_CHAIN = ("highpass=f=70,equalizer=f=180:width_type=o:width=1:g=1.5,"
-               "equalizer=f=3200:width_type=o:width=1:g=2,"
-               "acompressor=threshold=-18dB:ratio=3:attack=5:release=180,"
-               "loudnorm=I=-15:TP=-1.5:LRA=9")
+VOICE_CHAIN = ("highpass=f=65,equalizer=f=180:width_type=o:width=1:g=1.8,"
+               "equalizer=f=450:width_type=o:width=1.4:g=-1.2,"
+               "equalizer=f=3200:width_type=o:width=1:g=2.2,"
+               "equalizer=f=6800:width_type=o:width=1:g=1.2,"
+               "equalizer=f=8200:width_type=o:width=1.2:g=-1.6,"
+               "acompressor=threshold=-19dB:ratio=2.6:attack=6:release=220,"
+               "loudnorm=I=-15:TP=-1.5:LRA=8")
 
 
 class BrollNoMatch(RuntimeError):
@@ -658,11 +662,13 @@ def licensed_search_clip(plan, dest, work, scene_i, used_keys, scene_dur):
 # real person or real footage.
 # ---------------------------------------------------------------------------
 
+_ALPHA_TABLES = {}
+
 class _Canvas:
     """Tiny span-fill rasterizer on a 720x1280 logical stage,
-    supersampled x1.5 so ffmpeg's downscale anti-aliases the shapes."""
+    supersampled x4/3 so ffmpeg's downscale anti-aliases the shapes."""
 
-    def __init__(self, top, bottom, scale=1.5):
+    def __init__(self, top, bottom, scale=4/3):
         self.s = scale
         self.w, self.h = int(720 * scale), int(1280 * scale)
         base = bytearray(self.w * self.h * 3)
@@ -684,7 +690,33 @@ class _Canvas:
         if x1 <= x0:
             return
         off = (y * self.w + x0) * 3
-        self.buf[off:off + (x1 - x0) * 3] = bytes(color) * (x1 - x0)
+        if len(color) == 4:  # alpha blend (shadows, glows, glass)
+            a = color[3] / 255.0
+            seg = self.buf[off:off + (x1 - x0) * 3]
+            blended = bytearray(len(seg))
+            tables = _ALPHA_TABLES.get(color)
+            if tables is None:
+                tables = [bytes(int(color[ch] * a + v * (1 - a))
+                                for v in range(256)) for ch in range(3)]
+                _ALPHA_TABLES[color] = tables
+            for ch in range(3):  # C-speed per-channel translate tables
+                blended[ch::3] = seg[ch::3].translate(tables[ch])
+            self.buf[off:off + (x1 - x0) * 3] = blended
+        else:
+            self.buf[off:off + (x1 - x0) * 3] = bytes(color) * (x1 - x0)
+
+    def rounded_rect(self, x, y, w, h, r, color):
+        r = min(r, w / 2, h / 2)
+        self.rect(x + r, y, w - 2 * r, h, color)
+        self.rect(x, y + r, w, h - 2 * r, color)
+        for cx, cy in ((x + r, y + r), (x + w - r, y + r),
+                       (x + r, y + h - r), (x + w - r, y + h - r)):
+            self.ellipse(cx, cy, r, r, color)
+
+    def shadow(self, cx, cy, rx, ry, alpha=70):
+        for k in range(3):
+            f = 1 + k * 0.16
+            self.ellipse(cx, cy, rx * f, ry * f, (24, 40, 44, alpha // (k + 1)))
 
     def rect(self, x, y, w, h, color):
         for yy in range(int(y * self.s), int((y + h) * self.s)):
@@ -728,6 +760,59 @@ class _Canvas:
                 self.line(prev[0], prev[1], p[0], p[1], width, color)
             prev = p
 
+# --- Speech-driven acting -------------------------------------------------
+# The character's mouth, brows, head nods and gestures follow the real
+# RMS envelope of the rendered voice track, so lip-sync matches the
+# actual words (including the user's own voice notes), not a metronome.
+_SPEECH = []          # per-frame 0..1 amplitude for the current scene
+_SPEECH_DELAY = 0.3   # voice starts 0.3s into each scene (see main mix)
+
+def _voice_envelope(work, scene_i, duration, fps=30):
+    path = f"{work}/voice-scene{scene_i}.wav"
+    frames = max(1, int(duration * fps))
+    try:
+        with wave.open(path, "rb") as w:
+            sr, ch, n = w.getframerate(), w.getnchannels(), w.getnframes()
+            raw = w.readframes(n)
+        import struct as _st
+        samples = _st.unpack("<%dh" % (len(raw) // 2), raw)
+        if ch > 1:
+            samples = samples[::ch]
+        win = max(1, sr // fps)
+        rms = []
+        for f in range(frames):
+            seg = samples[f * win:(f + 1) * win]
+            rms.append(math.sqrt(sum(s * s for s in seg) / len(seg)) / 32768
+                       if seg else 0.0)
+        peak = sorted(rms)[int(len(rms) * 0.92)] if rms else 0
+        if peak <= 0.01:
+            return []
+        env = [min(1.0, (r / peak) ** 0.72) for r in rms]
+        # Smooth attack/release so the jaw moves like a jaw, not a meter.
+        out, cur = [], 0.0
+        for v in env:
+            cur += (v - cur) * (0.55 if v > cur else 0.30)
+            out.append(cur)
+        return out
+    except Exception:
+        return []
+
+def _speech_amp(t):
+    if not _SPEECH:
+        return None
+    idx = int((t - _SPEECH_DELAY) * 30)
+    if idx < 0:
+        return 0.0
+    return _SPEECH[min(idx, len(_SPEECH) - 1)]
+
+def _ease_out_back(x):
+    x = min(1.0, max(0.0, x))
+    return 1 + 2.2 * (x - 1) ** 3 + 1.2 * (x - 1) ** 2
+
+def _entrance(t, delay=0.0, span=0.55):
+    """0->1 pop-in with a slight overshoot, for props and characters."""
+    return _ease_out_back((t - delay) / span)
+
 def _draw_sky(c, t, ground_y=1080, ground=(86, 160, 90)):
     # Sun with slowly rotating rays, drifting clouds, distant birds.
     sx, sy = 612, 168
@@ -754,29 +839,50 @@ def _draw_sky(c, t, ground_y=1080, ground=(86, 160, 90)):
 
 def _draw_face(c, cx, cy, t, skin=(242, 194, 155), talking=True, scale=1.0):
     s = scale
-    blink = (t % 3.1) > 2.94
+    amp = _speech_amp(t) if talking else 0.0
+    if amp is None:  # no voice track measured: gentle synthetic talk
+        amp = 0.35 + 0.4 * abs(math.sin(t * 6.2)) if talking else 0.0
+    blink = (t % 3.1) > 2.94 or (t % 5.7) > 5.58
+    gaze_x = 4.5 * math.sin(t * 0.9)          # eyes wander naturally
+    gaze_y = 2.0 * math.sin(t * 1.7 + 1)
+    brow_lift = (5 * amp + 2 * math.sin(t * 2.3)) * s
     for side in (-1, 1):
         ex = cx + side * 40 * s
         if blink:
-            c.line(ex - 13 * s, cy - 8 * s, ex + 13 * s, cy - 8 * s, 6 * s, (52, 36, 28))
+            c.arc(ex, cy - 12 * s, 13 * s, 8 * s, math.pi * 0.15,
+                  math.pi * 0.85, 6 * s, (52, 36, 28))
         else:
-            c.ellipse(ex, cy - 10 * s, 13 * s, 16 * s, (255, 255, 255))
-            c.ellipse(ex, cy - 8 * s, 7.5 * s, 10 * s, (52, 36, 28))
-            c.ellipse(ex + 3 * s, cy - 13 * s, 2.6 * s, 3.4 * s, (255, 255, 255))
-        c.arc(ex, cy - 30 * s, 17 * s, 10 * s, math.pi * 1.12, math.pi * 1.88,
-              6 * s, (74, 48, 34))
-        c.ellipse(cx + side * 66 * s, cy + 30 * s, 17 * s, 10 * s, (244, 154, 140))
+            c.ellipse(ex, cy - 10 * s, 13.5 * s, 16.5 * s, (255, 255, 255))
+            c.ellipse(ex + gaze_x * s, cy - 8 * s + gaze_y * s,
+                      7.5 * s, 10 * s, (52, 36, 28))
+            c.ellipse(ex + gaze_x * s + 3 * s, cy - 13 * s + gaze_y * s,
+                      2.6 * s, 3.4 * s, (255, 255, 255))
+            c.arc(ex, cy - 12 * s, 14 * s, 15 * s, math.pi * 1.15,
+                  math.pi * 1.85, 4.5 * s, (52, 36, 28))  # lash line
+        c.arc(ex, cy - 30 * s - brow_lift, 17 * s, 10 * s,
+              math.pi * 1.12, math.pi * 1.88, 6.5 * s, (74, 48, 34))
+        c.ellipse(cx + side * 66 * s, cy + 30 * s, 18 * s, 10.5 * s,
+                  (244, 154, 140, 120))
     c.line(cx, cy + 2 * s, cx - 5 * s, cy + 24 * s, 5 * s, (214, 158, 118))
-    open_h = (7 + 8 * abs(math.sin(t * 6.2))) if talking else 3
-    c.ellipse(cx, cy + 52 * s, 24 * s, open_h * s, (146, 58, 62))
-    if open_h > 8:
-        c.ellipse(cx, cy + (52 + open_h * 0.35) * s, 14 * s, open_h * 0.4 * s,
-                  (226, 120, 130))
-    c.arc(cx, cy + 40 * s, 30 * s, 20 * s, math.pi * 0.18, math.pi * 0.82,
-          5 * s, (146, 58, 62))
+    # Lip-sync: jaw opens with the real voice amplitude; mouth narrows
+    # on loud vowels and relaxes to a smile in the pauses.
+    open_h = (2.5 + 15 * amp) if talking else 3
+    mouth_w = (27 - 7 * amp) * s
+    my = cy + 52 * s
+    c.ellipse(cx, my, mouth_w, open_h * s, (128, 46, 54))
+    if open_h > 6:  # upper teeth + tongue when the mouth really opens
+        c.ellipse(cx, my - open_h * 0.55 * s, mouth_w * 0.82,
+                  open_h * 0.34 * s, (255, 252, 246))
+        c.ellipse(cx, my + open_h * 0.42 * s, mouth_w * 0.58,
+                  open_h * 0.4 * s, (226, 120, 130))
+    smile = 1 - min(1.0, amp * 1.6)
+    c.arc(cx, cy + (38 + 4 * smile) * s, (30 + 5 * smile) * s, 20 * s,
+          math.pi * 0.18, math.pi * 0.82, 5 * s, (146, 58, 62))
 
 def _draw_presenter(c, t, with_phone=True):
-    bob = 7 * math.sin(t * 2.1)
+    amp = _speech_amp(t) or 0.0
+    bob = 7 * math.sin(t * 2.1) + 5 * amp * math.sin(t * 7.0)
+    c.shadow(330 if with_phone else 360, 1138, 165, 22, 42)
     cx, head_y = (285 if with_phone else 360), 470 + bob
     # Floating sparkles.
     for i in range(9):
@@ -954,13 +1060,195 @@ def _draw_generic(c, t):
         r = 13 + 5 * abs(math.sin(t * 4.2 - k * 0.9))
         c.ellipse(bx + 58 + k * 62, by + bh / 2, r, r, (18, 148, 152))
 
+def _draw_backdrop(c, t, kind):
+    """Topic stage behind the character: parallax props, soft shadows,
+    animated details (steam, waves, chart, code) so every idea gets its
+    own living set instead of one generic sky."""
+    drift = 10 * math.sin(t * 0.45)  # parallax sway
+    if kind == "sea":
+        c.rect(0, 760, 720, 520, (38, 132, 186))
+        for row in range(6):
+            y = 800 + row * 78
+            for k in range(5):
+                x = ((k * 170 + t * (26 + row * 7)) % 820) - 50
+                c.arc(x, y, 52, 15, math.pi * 1.05, math.pi * 1.95, 7,
+                      (190, 232, 248, 170))
+        bx, by = 520 + drift, 700 + 12 * math.sin(t * 1.6)
+        c.polygon([(bx - 95, by), (bx + 95, by), (bx + 60, by + 46),
+                   (bx - 60, by + 46)], (214, 84, 64))
+        c.line(bx, by, bx, by - 150, 9, (120, 82, 52))
+        c.polygon([(bx + 6, by - 148), (bx + 6, by - 14),
+                   (bx + 92 + 8 * math.sin(t * 3), by - 14)], (255, 250, 238))
+        return
+    if kind == "city":
+        for i, (x, w, h, col) in enumerate(
+                ((8, 118, 560, (148, 168, 196)), (132, 96, 700, (120, 146, 184)),
+                 (492, 104, 640, (136, 158, 190)), (602, 112, 520, (156, 174, 200)))):
+            top = 1080 - h
+            c.rect(x + drift * (0.4 + i * 0.15), top, w, h, col)
+            for r in range(7):
+                for k in range(3):
+                    lit = (r * 3 + k + i) % 3 == 0
+                    c.rect(x + 14 + k * (w - 28) / 3 + drift * (0.4 + i * 0.15),
+                           top + 26 + r * (h - 60) / 7, 18, 26,
+                           (255, 224, 130) if lit else (214, 230, 244))
+        c.rect(0, 1080, 720, 200, (92, 102, 118))
+        for k in range(6):
+            c.rect(((k * 150 - t * 130) % 780) - 30, 1168, 74, 12, (255, 240, 190))
+        return
+    # Indoor stages share a warm wall + floor.
+    c.rect(0, 0, 720, 1010, (250, 240, 226))
+    c.rect(0, 1010, 720, 270, (222, 190, 152))
+    for k in range(7):
+        c.line(0, 1046 + k * 38, 720, 1046 + k * 38, 3, (204, 172, 132))
+    c.ellipse(360, 1146, 300, 52, (238, 214, 182))  # rug
+    c.ellipse(360, 1146, 238, 38, (246, 226, 198))
+    if kind == "tech":
+        x, y = 392 + drift, 300
+        c.shadow(x + 140, y + 252, 150, 18, 50)
+        c.rounded_rect(x, y, 280, 196, 16, (34, 44, 62))
+        c.rounded_rect(x + 14, y + 14, 252, 168, 10, (22, 32, 48))
+        for r in range(6):
+            wline = 60 + ((r * 53) % 130)
+            col = [(96, 220, 190), (255, 196, 96), (140, 190, 255)][r % 3]
+            c.rounded_rect(x + 30 + (r % 2) * 26, y + 34 + r * 24,
+                           wline * min(1, max(0, t * 0.8 - r * 0.22)), 11, 5, col)
+        if int(t * 2) % 2 == 0:
+            c.rect(x + 34, y + 34 + 6 * 24, 12, 16, (240, 248, 255))
+        c.polygon([(x - 26, y + 226), (x + 306, y + 226), (x + 280, y + 196),
+                   (x, y + 196)], (70, 84, 106))
+        for i in range(5):  # floating UI chips
+            a = t * 0.8 + i * 1.7
+            px, py = 120 + i * 128, 210 + 34 * math.sin(a)
+            c.rounded_rect(px - 34, py - 22, 68, 44, 14, (255, 255, 255, 225))
+            c.ellipse(px, py, 13, 13, [(18, 148, 152), (255, 150, 60),
+                                        (150, 62, 120)][i % 3])
+    elif kind == "study":
+        for i, (x, col) in enumerate(((56, (214, 84, 64)), (96, (18, 148, 152)),
+                                      (136, (255, 190, 66)))):
+            c.rounded_rect(x + drift, 560 - i * 8, 34, 210, 6, col)
+            c.rect(x + drift, 596 - i * 8, 34, 12, (255, 248, 230))
+        c.rounded_rect(500 + drift, 430, 164, 210, 12, (255, 252, 244))
+        c.line(582 + drift, 430, 582 + drift, 640, 6, (220, 206, 182))
+        for r in range(6):
+            c.rect(522 + drift, 462 + r * 28, 44, 8, (170, 186, 200))
+            c.rect(600 + drift, 462 + r * 28, 44, 8, (170, 186, 200))
+        lx, ly = 596, 250
+        c.line(lx, ly + 130, lx - 40, ly, 12, (70, 84, 106))
+        c.polygon([(lx - 86, ly + 8), (lx - 6, ly - 44), (lx + 34, ly + 30)],
+                  (255, 190, 66))
+        c.ellipse(lx - 30, ly + 26, 66, 30, (255, 226, 140, 110))
+    elif kind == "gym":
+        for i, x in enumerate((84, 636)):
+            bounce = 8 * abs(math.sin(t * 3.4 + i * 1.6))
+            c.shadow(x, 1010, 74, 16, 56)
+            c.line(x - 58, 946 - bounce, x + 58, 946 - bounce, 17, (52, 62, 78))
+            for side in (-1, 1):
+                c.ellipse(x + side * 58, 946 - bounce, 30, 52, (34, 44, 62))
+                c.ellipse(x + side * 58, 946 - bounce, 19, 38, (70, 84, 106))
+        c.arc(360, 330, 210, 120, math.pi * 1.08, math.pi * 1.92, 16,
+              (18, 148, 152))
+        for k in range(9):  # rising energy ticks
+            a = math.pi * (1.12 + k * 0.095)
+            r = 196 + 16 * math.sin(t * 4 + k)
+            c.ellipse(360 + r * math.cos(a), 330 + r * 0.57 * math.sin(a),
+                      9, 9, (255, 150, 60))
+    elif kind == "cooking":
+        x, y = 470 + drift, 640
+        c.shadow(x + 110, y + 210, 130, 20, 56)
+        c.rounded_rect(x, y + 60, 220, 140, 26, (84, 96, 112))
+        c.ellipse(x + 110, y + 62, 112, 30, (52, 62, 78))
+        c.ellipse(x + 110, y + 58, 96, 24, (238, 150, 70))
+        for k in range(7):
+            c.ellipse(x + 44 + k * 22, y + 52 + 6 * math.sin(t * 3 + k),
+                      13, 10, [(226, 48, 42), (64, 170, 84), (255, 214, 84)][k % 3])
+        for k in range(3):  # steam curls
+            sx = x + 62 + k * 48
+            for j in range(4):
+                c.ellipse(sx + 14 * math.sin(t * 2.4 + j + k),
+                          y + 18 - j * 44 - (t * 26 + k * 30) % 44,
+                          15 - j * 2, 20 - j * 3, (255, 255, 255, 105))
+        c.line(x - 8, y + 104, x - 58, y + 88, 16, (52, 62, 78))
+        c.line(x + 228, y + 104, x + 278, y + 88, 16, (52, 62, 78))
+    elif kind == "health":
+        c.rounded_rect(486 + drift, 250, 168, 168, 28, (255, 255, 255))
+        c.rect(548 + drift, 282, 44, 104, (226, 64, 84))
+        c.rect(518 + drift, 312, 104, 44, (226, 64, 84))
+        pts = [(70 + k * 34, 470 - (54 if k % 4 == 2 else 0)
+                - 10 * math.sin(t * 5 + k)) for k in range(6)]
+        for a, b in zip(pts, pts[1:]):
+            c.line(a[0], a[1], b[0], b[1], 9, (18, 148, 152))
+        c.ellipse(pts[-1][0], pts[-1][1], 12, 12, (226, 64, 84))
+    elif kind == "money":
+        base_y = 880
+        for i, h in enumerate((120, 190, 160, 270, 360)):
+            grow = _entrance(t, 0.25 + i * 0.28, 0.6)
+            c.rounded_rect(452 + i * 50, base_y - h * grow, 38, h * grow, 8,
+                           (18, 168, 140) if i < 4 else (255, 170, 60))
+        pts = [(470 + i * 50, base_y - h - 26) for i, h in
+               enumerate((120, 190, 160, 270, 360))]
+        for a, b in zip(pts, pts[1:]):
+            c.line(a[0], a[1], b[0], b[1], 8, (214, 84, 64))
+        for i in range(6):  # floating coins
+            a = t * 1.1 + i * 1.9
+            px, py = 110 + i * 104, 300 + 46 * math.sin(a)
+            squash = abs(math.cos(t * 2.6 + i))
+            c.ellipse(px, py, 30 * max(0.18, squash), 30, (255, 196, 66))
+            c.ellipse(px, py, 21 * max(0.18, squash), 21, (255, 220, 110))
+    elif kind == "idea":
+        bx, by = 540 + drift, 360 + 14 * math.sin(t * 1.8)
+        glow = 92 + 16 * math.sin(t * 3.2)
+        c.ellipse(bx, by, glow, glow, (255, 224, 130, 74))
+        c.ellipse(bx, by, 64, 72, (255, 214, 84))
+        c.ellipse(bx - 20, by - 26, 20, 28, (255, 242, 190))
+        c.line(bx - 22, by + 8, bx, by - 34, 8, (190, 130, 40))
+        c.line(bx + 22, by + 8, bx, by - 34, 8, (190, 130, 40))
+        c.rounded_rect(bx - 30, by + 66, 60, 44, 10, (120, 132, 148))
+        for k in range(8):
+            a = t * 0.5 + k * math.pi / 4
+            c.line(bx + 92 * math.cos(a), by + 92 * math.sin(a),
+                   bx + 116 * math.cos(a), by + 116 * math.sin(a),
+                   8, (255, 190, 66))
+    else:  # character / presenter indoor-outdoor hybrid: framed art + plant
+        c.rounded_rect(64 + drift, 250, 150, 190, 14, (255, 252, 244))
+        c.ellipse(139 + drift, 322, 34, 34, (255, 190, 66))
+        c.polygon([(84 + drift, 420), (150 + drift, 336), (196 + drift, 420)],
+                  (96, 176, 140))
+        px = 614
+        c.polygon([(px - 44, 1010), (px + 44, 1010), (px + 32, 920),
+                   (px - 32, 920)], (196, 104, 72))
+        for k in range(6):
+            a = -math.pi / 2 + (k - 2.5) * 0.42 + 0.06 * math.sin(t * 2 + k)
+            c.line(px, 924, px + 118 * math.cos(a), 924 + 118 * math.sin(a),
+                   15, (64, 160, 92))
+            c.ellipse(px + 122 * math.cos(a), 924 + 122 * math.sin(a),
+                      24, 15, (84, 186, 108))
+
 def generated_scene_kind(idea, text, scene=None):
     scene = scene or {}
-    hay = _norm_text(f"{idea or ''} {text or ''} {scene.get('visual') or ''}")
-    if re.search(r"(خضار|قوطه|طماطم|سوق|بياعه|بايعه|فاكهه|vegetable|market|tomato)", hay):
-        return "market"
-    if re.search(r"(موبايل|هاتف|زافي|تيليجرام|واتساب|تطبيق|smartphone|phone|zafi|presenter|مقدمه|شخصيه)", hay):
-        return "presenter"
+    # Scene text/visual first: the overall idea must not paint every
+    # scene with the same set (a market idea made presenter scenes market).
+    hay = _norm_text(f"{text or ''} {scene.get('visual') or ''}")
+    idea_hay = _norm_text(idea or "")
+    rules = [
+        ("market", r"(خضار|قوطه|طماطم|سوق|بياعه|بايعه|فاكهه|vegetable|market|tomato)"),
+        ("cooking", r"(طبخ|وصفه|مطبخ|اكل|شيف|cooking|kitchen|recipe|chef)"),
+        ("gym", r"(جيم|تمرين|رياضه|عضلات|لياقه|gym|workout|fitness)"),
+        ("study", r"(مذاكره|دراسه|تعليم|طالب|امتحان|كتاب|study|school|exam)"),
+        ("health", r"(دكتور|عياده|صحه|مريض|اسنان|doctor|clinic|health)"),
+        ("sea", r"(بحر|شاطئ|سفر|رحله|مركب|sea|beach|travel|boat)"),
+        ("city", r"(مدينه|شارع|عربيه|سياره|city|street|car)"),
+        ("money", r"(فلوس|مال|ربح|استثمار|مشروع|بيزنس|محل|مبيعات|money|business|profit)"),
+        ("tech", r"(برمجه|كود|ذكاء|كمبيوتر|لابتوب|موقع|coding|software|laptop|ai)"),
+        ("idea", r"(فكره|ابداع|نجاح|هدف|حلم|idea|success|goal)"),
+        ("presenter", r"(موبايل|هاتف|زافي|تيليجرام|واتساب|تطبيق|smartphone|phone|zafi|presenter|مقدمه|شخصيه)"),
+    ]
+    for kind, pattern in rules:
+        if re.search(pattern, hay):
+            return kind
+    for kind, pattern in rules:
+        if re.search(pattern, idea_hay):
+            return kind
     return "character"
 
 _GENERATED_LABELS = {
@@ -971,12 +1259,22 @@ _GENERATED_LABELS = {
 }
 
 def make_generated_scene(dest, kind, duration, work, scene_i, seed=0):
-    """Render one original animated graphic scene clip via ffmpeg."""
-    frames = max(30, int(math.ceil(duration * 30)))
+    """Render one original animated scene: lip-sync from the real voice
+    envelope, topic backdrop, and a slow cinematic camera drift/push."""
+    global _SPEECH
+    _SPEECH = _voice_envelope(work, scene_i, duration)
+    frames = max(24, int(math.ceil(duration * 24)))  # 24fps cinema cadence
     label = _GENERATED_LABELS.get(kind)
 
     def encode(with_text):
-        vf = "scale=720:1280:flags=lanczos"
+        # Camera: gentle push-in + lateral drift over the oversampled
+        # stage (crop window shrinks/moves; every frame is unique).
+        vf = (f"scale=864:1536:flags=lanczos,"
+              f"crop=792:1408:x='36+30*sin(t*0.55+{scene_i})'"
+              f":y='64-34*t/{duration:.3f}',"
+              f"zoompan=z='1+0.045*on/{frames}':d=1"
+              f":x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'"
+              f":s=720x1280:fps=24")
         if with_text and label:
             text_path = f"{work}/generated-label-{scene_i}.txt"
             open(text_path, "w", encoding="utf-8").write(label[0])
@@ -986,25 +1284,35 @@ def make_generated_scene(dest, kind, duration, work, scene_i, seed=0):
         vf += ",format=yuv420p"
         proc = subprocess.Popen(
             ["ffmpeg", "-v", "error", "-y", "-f", "rawvideo",
-             "-pix_fmt", "rgb24", "-s", "1080x1920", "-r", "30", "-i", "-",
+             "-pix_fmt", "rgb24", "-s", "960x1706", "-r", "24", "-i", "-",
              "-vf", vf, "-c:v", "libx264", "-preset", "veryfast",
              "-crf", "19", "-an", dest],
             stdin=subprocess.PIPE, stderr=subprocess.PIPE)
         canvas = _Canvas((168, 224, 248), (240, 250, 240))
         try:
             for f in range(frames):
-                t = f / 30.0
+                t = f / 24.0
                 canvas.frame()
-                _draw_sky(canvas, t,
-                          ground_y=1072 if kind != "market" else 1086,
-                          ground=(96, 176, 96) if kind != "market"
-                          else (214, 186, 140))
+                if kind in ("market", "presenter", "sea", "city"):
+                    _draw_sky(canvas, t,
+                              ground_y=1072 if kind != "market" else 1086,
+                              ground=(96, 176, 96) if kind != "market"
+                              else (214, 186, 140))
                 if kind == "market":
                     _draw_market(canvas, t)
                 elif kind == "presenter":
                     _draw_presenter(canvas, t, with_phone=True)
-                else:
+                elif kind == "character":
+                    _draw_backdrop(canvas, t, kind)
                     _draw_generic(canvas, t)
+                else:
+                    _draw_backdrop(canvas, t, kind)
+                    _draw_presenter(canvas, t, with_phone=False)
+                # Soft light sweep + vignette-ish edge shading.
+                sweep = (t * 260 + scene_i * 180) % 1100 - 190
+                canvas.polygon([(sweep, 0), (sweep + 130, 0),
+                                (sweep - 60, 1280), (sweep - 190, 1280)],
+                               (255, 255, 255, 16))
                 proc.stdin.write(canvas.buf)
             proc.stdin.close()
         except BrokenPipeError:
@@ -1031,19 +1339,45 @@ def make_generated_scene(dest, kind, duration, work, scene_i, seed=0):
                   "attribution": "مشهد رسومي أصلي من زافي (رسم محلي متحرك)",
                   "license": "original", "url": None}
 
-async def tts_one(text, out, voice):
+def _humanize_tts_text(text):
+    """Punctuation-only breathing pauses for the voice track. Words are
+    untouched, so speech still matches the burned subtitles exactly;
+    commas just tell the neural voice where a human would breathe."""
+    words = text.split()
+    if len(words) <= 9:
+        return text
+    out, since_pause = [], 0
+    joiners = {"و", "بس", "عشان", "يعني", "وكمان", "وبعدين", "لكن", "أو"}
+    for i, w in enumerate(words):
+        out.append(w)
+        since_pause += 1
+        nxt = words[i + 1] if i + 1 < len(words) else ""
+        if (since_pause >= 7 and nxt in joiners
+                and not w.endswith(("،", ".", "؟", "!", ":"))):
+            out[-1] = w + "،"
+            since_pause = 0
+    return " ".join(out)
+
+async def tts_one(text, out, voice, scene_i=0):
     import edge_tts
     # text is already the exact spoken/subtitle string (egyptianized once
-    # in main); do not transform again or speech and captions diverge.
+    # in main); only breathing commas are added for the voice track.
     proxy = os.environ.get("https_proxy") or os.environ.get("HTTPS_PROXY")
     kwargs = {"proxy": proxy} if proxy else {}
-    # Human-like Egyptian prosody at natural pace: questions lift a
-    # little, statements stay calm and clear (slower = clearer Arabic).
-    if text.strip().endswith(("؟", "?")): kwargs.update(rate="-1%", pitch="+3Hz")
-    elif text.strip().endswith("!"): kwargs.update(rate="+1%", pitch="+2Hz")
-    else: kwargs.update(rate="-4%", pitch="+0Hz")
+    # Human Egyptian prosody: questions lift, excitement brightens,
+    # statements stay calm; tiny per-scene variation avoids monotony.
+    drift = (-1, 0, 1, 0)[scene_i % 4]
+    if text.strip().endswith(("؟", "?")):
+        kwargs.update(rate=f"{-1 + drift:+d}%", pitch="+4Hz")
+    elif text.strip().endswith("!"):
+        kwargs.update(rate=f"{1 + drift:+d}%", pitch="+3Hz")
+    elif any(w in text for w in ("يلا", "بسرعة", "دلوقتي", "حالا")):
+        kwargs.update(rate=f"{0 + drift:+d}%", pitch="+2Hz")
+    else:
+        kwargs.update(rate=f"{-2 + drift:+d}%", pitch=f"{drift:+d}Hz")
     kwargs["volume"] = "+6%"
-    await edge_tts.Communicate(text, voice, **kwargs).save(out)
+    await edge_tts.Communicate(_humanize_tts_text(text), voice,
+                               **kwargs).save(out)
 
 def split_user_voice(texts, work, user_audio):
     """User's own voice note -> per-scene wavs split by scene text length."""
@@ -1098,7 +1432,7 @@ def make_voice(texts, work, voice_mode="auto", user_audio=None, voice_name=None)
             voices = ("ar-EG-ShakirNeural", "ar-EG-ShakirNeural", "ar-EG-SalmaNeural")
         for voice in voices:
             try:
-                asyncio.run(tts_one(text, raw, voice))
+                asyncio.run(tts_one(text, raw, voice, i))
                 if os.path.getsize(raw) > 2000:
                     print(f"voice scene {i+1}: {voice}")
                     break
@@ -1161,6 +1495,33 @@ def make_music(total, work):
                 pt = j / sr
                 cycle[start + j] += 0.09 * math.exp(-pt * 4.5) * (
                     math.sin(2 * math.pi * f * pt) + 0.3 * math.sin(4 * math.pi * f * pt))
+        # Warm bass line + soft kick/hat so the bed feels produced,
+        # still 100% synthesized locally (no samples, no license).
+        root = freqs[0]
+        for beat in range(8):
+            bs = int((ci * bar + beat * 0.5) * sr)
+            bf = root * (1 if beat % 4 in (0, 3) else 1.5)
+            for j in range(int(0.42 * sr)):
+                if bs + j >= len(cycle):
+                    break
+                pt = j / sr
+                cycle[bs + j] += 0.11 * math.exp(-pt * 5.5) * math.sin(
+                    2 * math.pi * bf * pt)
+            if beat % 2 == 0:  # soft kick
+                for j in range(int(0.16 * sr)):
+                    if bs + j >= len(cycle):
+                        break
+                    pt = j / sr
+                    cycle[bs + j] += 0.16 * math.exp(-pt * 22) * math.sin(
+                        2 * math.pi * (110 - 320 * pt) * pt)
+            else:  # brushed hat (deterministic pseudo-noise)
+                seed_n = ci * 7919 + beat * 104729
+                for j in range(int(0.07 * sr)):
+                    if bs + j >= len(cycle):
+                        break
+                    seed_n = (seed_n * 1103515245 + 12345) % (2 ** 31)
+                    cycle[bs + j] += 0.028 * math.exp(-j / sr * 60) * (
+                        seed_n / 2 ** 30 - 1)
     n = int(total * sr)
     x = [cycle[i % len(cycle)] * min(i / sr / 1.5, 1) *
          min(max(total - i / sr, 0) / 2.5, 1) for i in range(n)]
@@ -1175,7 +1536,7 @@ def make_subs(title, texts, starts, voice_durs, work, total=0):
     head = ("[Script Info]\nTitle: ZAFI\nScriptType: v4.00+\nPlayResX: 720\nPlayResY: 1280\n"
             "WrapStyle: 0\nScaledBorderAndShadow: yes\n\n[V4+ Styles]\n"
             "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
-            "Style: Default,Noto Sans Arabic,54,&H00FFFFFF,&H0000E5FF,&H00101010,&H90000000,-1,0,0,0,100,100,0,0,3,14,0,2,40,40,170,1\n"
+            "Style: Default,Noto Sans Arabic,56,&H0000E5FF,&H00FFFFFF,&H00101010,&H90000000,-1,0,0,0,100,100,0,0,3,14,0,2,40,40,170,1\n"
             "Style: Title,Noto Sans Arabic,86,&H00FFFFFF,&H00FFFFFF,&H00101010,&H90000000,-1,0,0,0,100,100,0,0,3,16,0,8,36,36,96,1\n"
             "Style: End,Noto Sans Arabic,64,&H00FFFFFF,&H00FFFFFF,&H00101010,&H90000000,-1,0,0,0,100,100,0,0,3,16,0,5,36,36,0,1\n\n"
             "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n")
@@ -1204,8 +1565,15 @@ def make_subs(title, texts, starts, voice_durs, work, total=0):
             a = start + span * done / total_words
             done += len(chunk)
             b = start + span * done / total_words - 0.03
+            # Word-by-word karaoke sweep synced to the spoken line:
+            # each word lights up as it is said (duration ~ word length).
+            weights = [max(2, len(w)) for w in chunk]
+            chunk_cs = max(10, int((b - a) * 100))
+            karaoke = "".join(
+                f"{{\\kf{max(4, round(chunk_cs * wt / sum(weights)))}}}{w} "
+                for w, wt in zip(chunk, weights)).strip()
             lines.append(f"Dialogue: 0,{fmt_ass(a)},{fmt_ass(b)},Default,,0,0,0,,"
-                         f"{{\\fad(90,90)\\fscx106\\fscy106\\t(0,140,\\fscx100\\fscy100)}}{' '.join(chunk)}\n")
+                         f"{{\\fad(90,90)\\fscx106\\fscy106\\t(0,140,\\fscx100\\fscy100)}}{karaoke}\n")
     if total > 6:
         # End card only in the final beat, never over the last subtitle.
         last_sub_end = (starts[-1] + 0.3 + voice_durs[-1] + 0.2) if starts else 0
@@ -1327,7 +1695,9 @@ def main():
                     break
                 f.write(chunk)
         print("user voice downloaded", os.path.getsize(user_audio), "bytes")
-    scene_mode = pkg.get("sceneMode") or "real"
+    scene_mode = pkg.get("sceneMode") or "animated"
+    if scene_mode not in ("animated", "real", "ai"):
+        scene_mode = "animated"
     print("voiceMode", voice_mode, "sceneMode", scene_mode)
     voice_durs = make_voice(texts, work, voice_mode, user_audio, pkg.get("voiceName"))
     scene_durs = [max(2.8, d + 0.65) for d in voice_durs]
@@ -1379,6 +1749,22 @@ def main():
                  "detail": "مشهد مولّد بالذكاء الاصطناعي ومتحرك، مش لقطة حقيقية",
                  "attribution": "مشهد مولّد بالذكاء الاصطناعي",
                  "license": "generated", "url": None})
+            continue
+        if scene_mode == "animated":
+            # Khaled's standing order: original professional animation
+            # for every video, drawn locally with lip-sync acting.
+            sc = scenes[i] if i < len(scenes) else {}
+            kind = generated_scene_kind(pkg.get("idea") or title, texts[i], sc)
+            clip, record = make_generated_scene(
+                f"{work}/generated-scene{i}.mp4", kind, scene_durs[i],
+                work, i, seed + i)
+            source_records.append(record)
+            inputs += ["-stream_loop", "-1", "-ss", "0",
+                       "-t", f"{scene_durs[i]:.3f}", "-i", clip]
+            fc.append(f"[{i}:v]fps=30,scale=720:1280:flags=lanczos,"
+                      "eq=saturation=1.08:contrast=1.03,"
+                      "unsharp=5:5:0.4:5:5:0.0,setsar=1,format=yuv420p"
+                      f"[v{i}]")
             continue
         # REAL Pexels moving footage first, semantically matched.
         # Search B-roll by the scene/idea plan when an API key exists;
@@ -1482,12 +1868,13 @@ def main():
         fc.append(f"[{i}:v]fps=30,crop='min(iw,ih*9/16)':'min(ih,iw*16/9)':"
                   f"'(iw-min(iw,ih*9/16))*{cx}':'(ih-min(ih,iw*16/9))/2',"
                   f"scale=720:1280:flags=lanczos,{grade},setsar=1,format=yuv420p[v{i}]")
-    transitions = ["fade", "smoothleft", "fade", "smoothright"]
+    transitions = ["fade", "smoothleft", "circleopen", "smoothright",
+                   "wipeleft", "fade", "slideright", "circleclose"]
     prev, offset = "v0", 0.0
     for i in range(1, n):
         offset += scene_durs[i - 1] - XFADE
         label = "vx" if i == n - 1 else f"x{i}"
-        fc.append(f"[{prev}][v{i}]xfade=transition={transitions[(i-1) % 4]}:duration={XFADE}:"
+        fc.append(f"[{prev}][v{i}]xfade=transition={transitions[(i-1) % len(transitions)]}:duration={XFADE}:"
                   f"offset={offset:.3f}[{label}]")
         prev = label
     fc.append(f"[{prev if n == 1 else 'vx'}]ass=filename={subs},fade=t=in:st=0:d=0.4,"
