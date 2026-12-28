@@ -78,6 +78,7 @@ VOICE_CHAIN = ("afftdn=nf=-25,highpass=f=65,equalizer=f=180:width_type=o:width=1
                "equalizer=f=3200:width_type=o:width=1:g=2.2,"
                "equalizer=f=6800:width_type=o:width=1:g=1.2,"
                "equalizer=f=8200:width_type=o:width=1.2:g=-1.6,"
+               "deesser=i=0.35:m=0.5:f=0.5,speechnorm=e=4:r=0.0001:l=1,"
                "acompressor=threshold=-19dB:ratio=2.6:attack=6:release=220,"
                "loudnorm=I=-14:TP=-1.2:LRA=8,volume=1.15,alimiter=limit=0.89")
 
@@ -591,7 +592,7 @@ def _still_to_clip(image_path, dest, duration):
                 f"zoompan=z='min(1+0.0012*on,1.18)':x='iw/2-(iw/zoom/2)':"
                 f"y='ih/2-(ih/zoom/2)':d={frames}:s=720x1280:fps=30,"
                 "format=yuv420p",
-         "-t", f"{duration:.3f}", "-c:v", "libx264", "-preset", "veryfast",
+         "-t", f"{duration:.3f}", "-c:v", "libx264", "-preset", "medium",
          "-crf", "20", dest])
     return dest
 
@@ -899,11 +900,18 @@ def _draw_face(c, cx, cy, t, skin=(242, 194, 155), talking=True, scale=1.0):
                       2.6 * s, 3.4 * s, (255, 255, 255))
             c.arc(ex, cy - 12 * s, 14 * s, 15 * s, math.pi * 1.15,
                   math.pi * 1.85, 4.5 * s, (52, 36, 28))  # lash line
+        for lk in range(3):  # eyelashes
+            la = math.pi * (1.25 + lk * 0.25)
+            c.line(ex + 13 * s * math.cos(la), cy - 12 * s + 14 * s * math.sin(la),
+                   ex + 18 * s * math.cos(la), cy - 12 * s + 19 * s * math.sin(la),
+                   3 * s, (52, 36, 28))
         c.arc(ex, cy - 30 * s - brow_lift, 17 * s, 10 * s,
               math.pi * 1.12, math.pi * 1.88, 6.5 * s, (74, 48, 34))
         c.ellipse(cx + side * 66 * s, cy + 30 * s, 18 * s, 10.5 * s,
                   (244, 154, 140, 120))
     c.line(cx, cy + 2 * s, cx - 5 * s, cy + 24 * s, 5 * s, (214, 158, 118))
+    for side in (-1, 1):  # nostrils
+        c.ellipse(cx + side * 6 * s, cy + 26 * s, 3.2 * s, 2.4 * s, (170, 116, 84))
     c.arc(cx, cy + 22 * s, 10 * s, 7 * s, math.pi * 0.15,
           math.pi * 0.85, 4 * s, (214, 158, 118))       # nose base
     for side in (-1, 1):  # soft jaw/cheek shading for depth
@@ -925,6 +933,8 @@ def _draw_face(c, cx, cy, t, skin=(242, 194, 155), talking=True, scale=1.0):
               (196, 96, 104))
     c.arc(cx, my - open_h * 0.7 * s, mouth_w, 9 * s,
           math.pi * 1.12, math.pi * 1.88, 4.5 * s, (172, 78, 86))
+    c.ellipse(cx - mouth_w * 0.3, my + open_h * 0.8 * s, mouth_w * 0.34,
+              2.6 * s, (232, 150, 152))  # lower-lip light
     smile = 1 - min(1.0, amp * 1.6)
     c.arc(cx, cy + (38 + 4 * smile) * s, (30 + 5 * smile) * s, 20 * s,
           math.pi * 0.18, math.pi * 0.82, 5 * s, (146, 58, 62))
@@ -980,6 +990,16 @@ def _draw_presenter(c, t, with_phone=True):
                (cx - 46, head_y - 58), (cx - 88, head_y + 6)], (74, 48, 34))
     for side in (-1, 1):
         c.ellipse(cx + side * 102, head_y + 46, 10, 16, (255, 190, 66))
+    for k in range(9):  # hair strands catching the light
+        hx = cx - 88 + k * 22
+        sway = 5 * math.sin(t * 2.2 + k)
+        c.arc(hx + sway, head_y - 96 + (k % 3) * 14, 26, 44,
+              math.pi * 1.05, math.pi * 1.75, 4, (122, 86, 58))
+    c.arc(cx, head_y - 4, 104, 118, math.pi * 1.55, math.pi * 1.95, 7,
+          (255, 226, 170, 150))  # rim light
+    for k in range(4):  # dress folds
+        fx = cx - 66 + k * 44
+        c.line(fx, 700 + bob, fx + (k - 1.5) * 16, 1080, 7, (14, 122, 128))
     _draw_face(c, cx, head_y + 6, t)
     if with_phone:
         _draw_phone(c, t)
@@ -1305,7 +1325,7 @@ def make_generated_scene(dest, kind, duration, work, scene_i, seed=0):
     envelope, topic backdrop, and a slow cinematic camera drift/push."""
     global _SPEECH
     _SPEECH = _voice_envelope(work, scene_i, duration)
-    frames = max(24, int(math.ceil(duration * 24)))  # 24fps cinema cadence
+    frames = max(30, int(math.ceil(duration * 30)))  # 30fps smooth motion
     label = _GENERATED_LABELS.get(kind)
 
     def encode(with_text):
@@ -1316,7 +1336,7 @@ def make_generated_scene(dest, kind, duration, work, scene_i, seed=0):
               f":y='64-34*t/{duration:.3f}',"
               f"zoompan=z='1+0.045*on/{frames}':d=1"
               f":x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'"
-              f":s=720x1280:fps=24")
+              f":s=720x1280:fps=30")
         if with_text and label:
             text_path = f"{work}/generated-label-{scene_i}.txt"
             open(text_path, "w", encoding="utf-8").write(label[0])
@@ -1326,14 +1346,14 @@ def make_generated_scene(dest, kind, duration, work, scene_i, seed=0):
         vf += ",format=yuv420p"
         proc = subprocess.Popen(
             ["ffmpeg", "-v", "error", "-y", "-f", "rawvideo",
-             "-pix_fmt", "rgb24", "-s", "960x1706", "-r", "24", "-i", "-",
+             "-pix_fmt", "rgb24", "-s", "960x1706", "-r", "30", "-i", "-",
              "-vf", vf, "-c:v", "libx264", "-preset", "veryfast",
-             "-crf", "19", "-an", dest],
+             "-crf", "18", "-an", dest],
             stdin=subprocess.PIPE, stderr=subprocess.PIPE)
         canvas = _Canvas((168, 224, 248), (240, 250, 240))
         try:
             for f in range(frames):
-                t = f / 24.0
+                t = f / 30.0
                 canvas.frame()
                 if kind in ("market", "presenter", "sea", "city"):
                     _draw_sky(canvas, t,
@@ -1418,8 +1438,24 @@ async def tts_one(text, out, voice, scene_i=0):
     else:
         kwargs.update(rate=f"{-2 + drift:+d}%", pitch=f"{drift:+d}Hz")
     kwargs["volume"] = "+6%"
-    await edge_tts.Communicate(_humanize_tts_text(text), voice,
-                               **kwargs).save(out)
+    kwargs["boundary"] = "WordBoundary"
+    # Stream so we capture real WordBoundary timings: subtitles and
+    # karaoke then follow the actual spoken words, not estimates.
+    words_timing = []
+    with open(out, "wb") as fh:
+        async for chunk in edge_tts.Communicate(
+                _humanize_tts_text(text), voice, **kwargs).stream():
+            if chunk["type"] == "audio":
+                fh.write(chunk["data"])
+            elif chunk["type"] == "WordBoundary":
+                words_timing.append({
+                    "text": chunk.get("text", ""),
+                    "offset": chunk.get("offset", 0) / 1e7,
+                    "duration": chunk.get("duration", 0) / 1e7})
+    if words_timing:
+        timing_path = out.rsplit(".", 1)[0] + ".words.json"
+        open(timing_path, "w", encoding="utf-8").write(
+            json.dumps(words_timing, ensure_ascii=False))
 
 def split_user_voice(texts, work, user_audio):
     """User's own voice note -> per-scene wavs split by scene text length."""
@@ -1524,7 +1560,7 @@ def make_music(total, work):
         for j in range(int(bar * sr)):
             tt = j / sr
             env = min(tt / 0.8, 1) * min((bar - tt) / 0.8, 1)
-            pad = sum(math.sin(2 * math.pi * f * tt) + 0.35 * math.sin(4 * math.pi * f * tt)
+            pad = sum(math.sin(2 * math.pi * f * tt) + 0.35 * math.sin(4 * math.pi * f * tt) + 0.22 * math.sin(2 * math.pi * f * 1.003 * tt + 0.6)
                       for f in freqs) / len(freqs)
             cycle[base + j] += 0.15 * env * pad
         for k in range(8):
@@ -1602,6 +1638,33 @@ def make_subs(title, texts, starts, voice_durs, work, total=0):
             else: chunks.append(cur)
         start = starts[i] + 0.3
         span = max(0.4, voice_durs[i])
+        exact = None
+        try:
+            exact = json.load(open(f"{work}/voice-{i}.words.json",
+                                   encoding="utf-8"))
+            if len(exact) < max(1, len(words) // 2):
+                exact = None
+        except Exception:
+            exact = None
+        if exact:
+            first = exact[0]["offset"]
+            last_end = exact[-1]["offset"] + exact[-1]["duration"]
+            scale = span / max(0.1, last_end - first)
+            def word_time(k):
+                e = exact[min(k, len(exact) - 1)]
+                return (start + (e["offset"] - first) * scale,
+                        max(0.08, e["duration"] * scale))
+            wi = 0
+            for chunk in chunks:
+                a = word_time(wi)[0]
+                b = word_time(wi + len(chunk) - 1)[0] + word_time(wi + len(chunk) - 1)[1]
+                karaoke = "".join(
+                    f"{{\\kf{max(4, round(word_time(wi + j)[1] * 100))}}}{w} "
+                    for j, w in enumerate(chunk)).strip()
+                lines.append(f"Dialogue: 0,{fmt_ass(a)},{fmt_ass(b)},Default,,0,0,0,,"
+                             f"{{\\fad(90,90)\\fscx106\\fscy106\\t(0,140,\\fscx100\\fscy100)}}{karaoke}\n")
+                wi += len(chunk)
+            continue
         weight = lambda w: max(2.0, len(w) * 1.0 + (2.5 if w.endswith(
             ("،", ".", "؟", "!", ":")) else 0.0))
         total_w = max(1.0, sum(weight(w) for w in words)); done_w = 0.0
@@ -1806,8 +1869,10 @@ def main():
             inputs += ["-stream_loop", "-1", "-ss", "0",
                        "-t", f"{scene_durs[i]:.3f}", "-i", clip]
             fc.append(f"[{i}:v]fps=30,scale=720:1280:flags=lanczos,"
-                      "eq=saturation=1.08:contrast=1.03,"
-                      "unsharp=5:5:0.4:5:5:0.0,setsar=1,format=yuv420p"
+                      "eq=saturation=1.12:contrast=1.05:brightness=0.01,"
+                      "curves=all='0/0 0.25/0.23 0.75/0.78 1/1',"
+                      "unsharp=5:5:0.5:5:5:0.0,noise=alls=2:allf=t,"
+                      "vignette=PI/5,setsar=1,format=yuv420p"
                       f"[v{i}]")
             continue
         # REAL Pexels moving footage first, semantically matched.
@@ -1937,7 +2002,7 @@ def main():
               "equalizer=f=250:t=q:w=1:g=-2,equalizer=f=3200:t=q:w=1:g=2.5,"
               "acompressor=threshold=-18dB:ratio=3:attack=5:release=180[voice]")
     fc.append("[voice]asplit=2[voice_mix][voice_key]")
-    fc.append(f"[{2*n}:a]atrim=0:{total:.3f},volume=0.34[music_raw]")
+    fc.append(f"[{2*n}:a]atrim=0:{total:.3f},extrastereo=m=1.7,volume=0.34[music_raw]")
     fc.append("[music_raw][voice_key]sidechaincompress=threshold=0.03:ratio=8:attack=20:release=350[music]")
     whoosh_labels = []
     for i in range(n - 1):
@@ -1946,21 +2011,21 @@ def main():
         whoosh_labels.append(f"[wh{i}]")
     mix_inputs = "[voice_mix][music]" + "".join(whoosh_labels)
     fc.append(mix_inputs + f"amix=inputs={2 + len(whoosh_labels)}:normalize=0,"
-              "loudnorm=I=-14:TP=-1.5:LRA=11,afade=t=in:st=0:d=0.25,"
+              "aecho=0.8:0.22:16:0.10,loudnorm=I=-14:TP=-1.5:LRA=11,afade=t=in:st=0:d=0.25,"
               f"afade=t=out:st={max(0, total-0.7):.3f}:d=0.7,aresample=48000[aout]")
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
     # Telegram bots reject very large videos: balance bitrate by duration
     # so a practical 180-second render stays deliverable (~45MB target)
     # instead of rendering beautifully and then failing to send.
     maxrate_mbps = max(1.2, min(6.0, 45 * 8 / max(total, 1)))
-    crf = "20" if total <= 60 else "22" if total <= 120 else "23"
+    crf = "19" if total <= 60 else "21" if total <= 120 else "22"
     print(f"encoding balance: total={total:.1f}s crf={crf} maxrate={maxrate_mbps:.2f}Mbps")
     run(["ffmpeg", "-v", "error", "-y", *inputs, "-filter_complex", ";".join(fc),
          "-map", "[vout]", "-map", "[aout]", "-t", f"{total:.3f}",
          "-c:v", "libx264", "-preset", "medium", "-crf", crf,
          "-maxrate", f"{maxrate_mbps:.2f}M", "-bufsize", f"{maxrate_mbps * 2:.2f}M",
          "-profile:v", "high", "-level", "4.1",
-         "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart",
+         "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart",
          "-metadata", f"title={title} — ZAFI",
          "-metadata", "comment=" + (
              "Real video clips: Pexels (pexels.com/license). Music generated locally."
